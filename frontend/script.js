@@ -4,6 +4,336 @@ let currentChartType = 'candlestick';
 let chartSeries = []; // Store data for toggling
 let currentSymbol = "";
 
+/**
+ * Global helper for API calls with built-in Auth and 401 handling
+ */
+async function apiFetch(endpoint, options = {}) {
+  const token = localStorage.getItem("token");
+
+  // Prepare headers
+  const headers = {
+    "Content-Type": "application/json",
+    ...(options.headers || {})
+  };
+
+  if (token) {
+    headers["Authorization"] = `Bearer ${token}`;
+  }
+
+  const response = await fetch(endpoint.startsWith('http') ? endpoint : `${API_BASE}${endpoint}`, {
+    ...options,
+    headers
+  });
+
+  if (response.status === 401) {
+    console.warn("Unauthorized! Redirecting to login...");
+    logout();
+    return null;
+  }
+
+  return response;
+}
+
+/**
+ * Helper to determine currency symbol based on stock identifier
+ */
+function getCurrencySymbol(symbol) {
+  if (!symbol) return "₹";
+  const sym = symbol.toUpperCase();
+  // Standard Indian suffixes for NSE and BSE
+  if (sym.endsWith(".NS") || sym.endsWith(".BO")) return "₹";
+  // Fallback to $ for international markets (Nasdaq, NYSE, etc)
+  return "$";
+}
+
+/* ---------- SOUND MANAGER ---------- */
+class SoundManager {
+  constructor() {
+    this.enabled = true;
+    this.sounds = {
+      clink: new Audio('https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3'), // Success/Trade
+      chime: new Audio('https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3'), // Notification
+      click: new Audio('https://assets.mixkit.co/active_storage/sfx/2571/2571-preview.mp3'), // Interactive
+      hover: new Audio('https://assets.mixkit.co/active_storage/sfx/2569/2569-preview.mp3') // Subtle hover
+    };
+
+    // Set volumes
+    Object.values(this.sounds).forEach(s => s.volume = 0.2);
+  }
+
+  play(soundName) {
+    if (this.enabled && this.sounds[soundName]) {
+      this.sounds[soundName].currentTime = 0;
+      this.sounds[soundName].play().catch(e => console.log("Sound play blocked by browser policy"));
+    }
+  }
+
+  toggle() {
+    this.enabled = !this.enabled;
+    return this.enabled;
+  }
+}
+
+const sounds = new SoundManager();
+
+const ALL_TICKERS = [
+  "AAPL", "MSFT", "GOOGL", "AMZN", "META", "TSLA", "NVDA", "NFLX", "AMD", "PYPL",
+  "RELIANCE.NS", "TCS.NS", "HDFCBANK.NS", "INFY.NS", "ICICIBANK.NS", "BHARTIARTL.NS", "SBIN.NS", "LICI.NS", "ITC.NS", "HINDUNILVR.NS",
+  "TATAMOTORS.NS", "BAJFINANCE.NS", "KOTAKBANK.NS", "LT.NS", "AXISBANK.NS", "ASIANPAINT.NS"
+];
+
+function initSearchAutocomplete() {
+  const searchInput = document.getElementById("global-search");
+  if (!searchInput) return;
+
+  // Create results container
+  const resultsDiv = document.createElement("div");
+  resultsDiv.id = "search-results";
+  resultsDiv.className = "search-autocomplete-results";
+  searchInput.parentNode.appendChild(resultsDiv);
+
+  searchInput.addEventListener("input", (e) => {
+    const val = e.target.value.trim().toUpperCase();
+    resultsDiv.innerHTML = "";
+
+    if (val.length < 1) {
+      resultsDiv.style.display = "none";
+      return;
+    }
+
+    const matches = ALL_TICKERS.filter(t => t.includes(val)).slice(0, 8);
+    if (matches.length > 0) {
+      matches.forEach(m => {
+        const item = document.createElement("div");
+        item.className = "autocomplete-item";
+        item.innerHTML = `
+          <span style="font-size: 1.1rem; opacity: 0.8;">🔍</span>
+          <div style="display: flex; flex-direction: column;">
+            <span style="font-weight: 700; color: #fff;">${m}</span>
+            <span style="font-size: 0.75rem; color: var(--text-muted);">View details</span>
+          </div>
+        `;
+        item.onclick = () => {
+          searchInput.value = m;
+          resultsDiv.style.display = "none";
+          // Redirect to dashboard with symbol
+          window.location.href = `dashboard.html?symbol=${m}`;
+        };
+        resultsDiv.appendChild(item);
+      });
+      resultsDiv.style.display = "block";
+    } else if (val.length > 0) {
+      resultsDiv.innerHTML = `<div class="autocomplete-item" style="cursor: default; opacity: 0.6; justify-content: center;">No matches found</div>`;
+      resultsDiv.style.display = "block";
+    } else {
+      resultsDiv.style.display = "none";
+    }
+  });
+
+  // Close on click outside
+  document.addEventListener("click", (e) => {
+    if (e.target !== searchInput) resultsDiv.style.display = "none";
+  });
+}
+
+async function loadMorningBrief() {
+  const briefPanel = document.getElementById("morning-brief");
+  const briefBody = document.getElementById("brief-body");
+  if (!briefPanel || !briefBody) return;
+
+  try {
+    const res = await apiFetch("/reports/morning-brief");
+    if (!res || !res.ok) return;
+
+    const data = await res.json();
+
+    document.getElementById("brief-user-name").textContent = data.user_name;
+    document.getElementById("brief-date").textContent = data.date;
+
+    let html = `
+      <p class="brief-summary">
+        Your portfolio is <strong>${data.portfolio_status}</strong> today with a P/L of 
+        <span class="${data.total_pnl >= 0 ? 'text-success' : 'text-danger'}">
+          ${data.total_pnl >= 0 ? '+' : ''}₹${Math.abs(data.total_pnl).toFixed(2)}
+        </span>.
+        The market sentiment is currently <strong>${data.market_trend}</strong>.
+      </p>
+    `;
+
+    if (data.top_performer || data.worst_performer) {
+      html += `<div class="brief-performers">`;
+      if (data.top_performer) {
+        html += `
+          <div class="performer-chip top">
+            <span class="chip-label">Top Performer</span>
+            <span class="chip-symbol">${data.top_performer.symbol}</span>
+            <span class="chip-value text-success">+₹${data.top_performer.pl.toFixed(2)}</span>
+          </div>
+        `;
+      }
+      if (data.worst_performer) {
+        html += `
+          <div class="performer-chip worst">
+            <span class="chip-label">Worst Performer</span>
+            <span class="chip-symbol">${data.worst_performer.symbol}</span>
+            <span class="chip-value text-danger">-₹${Math.abs(data.worst_performer.pl).toFixed(2)}</span>
+          </div>
+        `;
+      }
+      html += `</div>`;
+    }
+
+    if (data.market_news && data.market_news.length > 0) {
+      html += `
+        <div class="brief-news-mini">
+          <h4>🔥 Top Market News</h4>
+          <ul>
+            ${data.market_news.map(n => `
+              <li><a href="${n.link}" target="_blank">${n.title}</a> <span class="publisher">• ${n.publisher}</span></li>
+            `).join('')}
+          </ul>
+        </div>
+      `;
+    }
+
+    briefBody.innerHTML = html;
+    briefPanel.style.display = "block";
+
+  } catch (e) {
+    console.error("Morning Brief Error:", e);
+  }
+}
+
+/* ---------- ONBOARDING MANAGER ---------- */
+class OnboardingManager {
+  constructor() {
+    this.steps = [
+      { element: ".ds-logo", title: "Welcome!", text: "This is your Stock Intelligence hub. Let's take a quick tour." },
+      { element: "#global-search", title: "Global Search", text: "Find any stock ticker instantly with our AI-powered search." },
+      { element: "#nav-dashboard-link", title: "AI Dashboard", text: "View real-time charts and deep-learning price predictions." },
+      { element: "#nav-trade-link", title: "Virtual Trading", text: "Practice trading with virtual cash before hitting the real market." },
+      { element: "#nav-portfolio-link", title: "Portfolio", text: "Track your holdings, P&L, and diversification in one place." }
+    ];
+    this.currentStep = 0;
+  }
+
+  start() {
+    this.currentStep = 0;
+    this.showStep();
+    sounds.play('chime');
+  }
+
+  showStep() {
+    const step = this.steps[this.currentStep];
+    const el = document.querySelector(step.element);
+    if (!el) { this.next(); return; }
+
+    const overlay = document.createElement("div");
+    overlay.className = "onboarding-overlay";
+    overlay.innerHTML = `
+      <div class="onboarding-card page-fade-in">
+        <h3>${step.title}</h3>
+        <p>${step.text}</p>
+        <div class="onboarding-controls">
+          <button onclick="onboarding.next()">${this.currentStep === this.steps.length - 1 ? 'Finish' : 'Next'}</button>
+          <button onclick="onboarding.stop()" class="skip">Skip</button>
+        </div>
+      </div>
+    `;
+    document.body.appendChild(overlay);
+
+    const rect = el.getBoundingClientRect();
+    const card = overlay.querySelector(".onboarding-card");
+    card.style.top = `${rect.bottom + 15}px`;
+    card.style.left = `${rect.left}px`;
+
+    el.classList.add("onboarding-highlight");
+  }
+
+  next() {
+    this.stop();
+    this.currentStep++;
+    if (this.currentStep < this.steps.length) {
+      this.showStep();
+      sounds.play('click');
+    }
+  }
+
+  stop() {
+    const overlay = document.querySelector(".onboarding-overlay");
+    if (overlay) overlay.remove();
+    document.querySelectorAll(".onboarding-highlight").forEach(el => el.classList.remove("onboarding-highlight"));
+  }
+}
+
+const onboarding = new OnboardingManager();
+window.onboarding = onboarding;
+
+function initOnboarding() {
+  const userEmail = localStorage.getItem("user_email") || "guest";
+  const tourKey = `has_seen_tour_${userEmail}`;
+  const hasSeenTour = localStorage.getItem(tourKey);
+
+  if (!hasSeenTour && window.location.pathname.includes("dashboard.html")) {
+    // Wait a bit for the page to settle
+    setTimeout(() => {
+      if (confirm("Welcome! Would you like a quick tour of the new AI features?")) {
+        onboarding.start();
+      }
+      localStorage.setItem(tourKey, "true");
+    }, 2000);
+  }
+}
+
+/* ---------- TOOLTIP/GLOSSARY LOGIC ---------- */
+function initTooltips() {
+  const tooltips = {
+    "RSI": "Relative Strength Index: A momentum indicator that measures the magnitude of recent price changes to evaluate overbought or oversold conditions.",
+    "LSTM": "Long Short-Term Memory: A type of recurrent neural network (RNN) capable of learning long-term dependencies, used here for price prediction.",
+    "P/E Ratio": "Price-to-Earnings Ratio: The ratio for valuing a company that measures its current share price relative to its per-share earnings.",
+    "MACD": "Moving Average Convergence Divergence: A trend-following momentum indicator that shows the relationship between two moving averages of a security’s price."
+  };
+
+  document.querySelectorAll("[data-glossary]").forEach(el => {
+    const term = el.getAttribute("data-glossary");
+    let text = tooltips[term];
+    if (!text) {
+      // If the term is not a key in the dictionary, assume the term itself is the raw text to display.
+      text = term;
+    }
+    if (!text || text.trim() === "") return;
+
+    el.addEventListener("mouseenter", (e) => {
+      const tip = document.createElement("div");
+      tip.className = "glossary-tooltip page-fade-in";
+
+      // If text contains a colon, make the first part bold
+      if (text.includes(":")) {
+        const parts = text.split(":");
+        tip.innerHTML = `<strong>${parts[0]}</strong>:${parts.slice(1).join(":")}`;
+      } else {
+        tip.textContent = text;
+      }
+
+      document.body.appendChild(tip);
+
+      const rect = el.getBoundingClientRect();
+      // Ensure tooltip doesn't overlap the cursor by offsetting it up
+      tip.style.top = `${rect.top - tip.offsetHeight - 14}px`;
+
+      // Center the tooltip horizontally above the element
+      const leftPos = rect.left + (rect.width / 2) - (tip.offsetWidth / 2);
+      tip.style.left = `${Math.max(10, Math.min(window.innerWidth - tip.offsetWidth - 10, leftPos))}px`;
+
+      sounds.play('hover');
+    });
+
+    el.addEventListener("mouseleave", () => {
+      document.querySelectorAll(".glossary-tooltip").forEach(t => t.remove());
+    });
+  });
+}
+
 /* ---------- POPUP UTILS ---------- */
 function showPopup(message, onClose) {
   let overlay = document.getElementById("popup-overlay");
@@ -54,27 +384,24 @@ document.addEventListener("DOMContentLoaded", () => {
 
 /* ---------- TICKER LOGIC ---------- */
 async function loadTickerData() {
-  const tickerContainer = document.querySelector(".ticker");
+  const tickerContainer = document.getElementById("ticker-content");
   if (!tickerContainer) return;
 
   try {
-    const res = await fetch(`${API_BASE}/market/ticker`);
+    const res = await apiFetch("/market/ticker");
+    if (!res) return;
+
     if (!res.ok) throw new Error("Failed to fetch ticker");
 
     const data = await res.json();
     if (!data || data.length === 0) return;
 
-    // Build HTML
-    let html = "";
-
+    // Build HTML for ticker items
+    let tickerItemsHtml = "";
     data.forEach(item => {
-      // Clean format: LABEL ₹ VALUE (▲/▼ PCT%) |
       let valDisplay = item.value.toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-
       let colorClass = "";
       let changeDisplay = "";
-
-      // Only show percentage for Indices (SENSEX/NIFTY) as per image reference
       const isIndex = item.label.includes("SENSEX") || item.label.includes("NIFTY");
 
       if (isIndex && item.pct !== 0) {
@@ -86,12 +413,11 @@ async function loadTickerData() {
           changeDisplay = ` <span class="change-pct">(▼ ${Math.abs(item.pct).toFixed(2)}%)</span>`;
         }
       } else if (item.change !== 0) {
-        // For others, just determine color class based on change
         if (item.change > 0) colorClass = "up";
         else if (item.change < 0) colorClass = "down";
       }
 
-      html += `
+      tickerItemsHtml += `
         <div class="ticker-item">
           <span class="ticker-label">${item.label}</span> 
           <span class="ticker-value ${colorClass}">
@@ -102,8 +428,17 @@ async function loadTickerData() {
       `;
     });
 
-    // Set HTML to marquee
-    tickerContainer.innerHTML = html;
+    // To create a seamless loop with CSS animation, we duplicate the contents
+    // and wrap them in a single flex container to prevent multi-line wrapping.
+    // Default duration for home ticker is 40s (as per CSS class).
+    tickerContainer.innerHTML = `
+      <div class="ticker-anim-container">
+        <div class="ticker">
+          ${tickerItemsHtml}
+          ${tickerItemsHtml}
+        </div>
+      </div>
+    `;
 
   } catch (e) {
     console.error("Ticker Error:", e);
@@ -153,8 +488,15 @@ function updateNavbar() {
       if (navGuestMobile) navGuestMobile.style.display = "none";
       if (navUserMobile) navUserMobile.style.display = "flex";
 
-      if (nameDisplay) nameDisplay.textContent = `login:- ${userEmail}`;
-      if (nameDisplayMobile) nameDisplayMobile.textContent = `login:- ${userEmail}`;
+      if (nameDisplay) {
+        const displayEmail = userEmail.length > 18 ? userEmail.substring(0, 15) + "..." : userEmail;
+        nameDisplay.textContent = `Logged in as: ${displayEmail}`;
+        nameDisplay.title = userEmail; // Show full email on hover
+      }
+      if (nameDisplayMobile) {
+        const displayEmailMobile = userEmail.length > 18 ? userEmail.substring(0, 15) + "..." : userEmail;
+        nameDisplayMobile.textContent = `Logged in as: ${displayEmailMobile}`;
+      }
 
       if (logoutBtn) {
         const newBtn = logoutBtn.cloneNode(true);
@@ -233,7 +575,10 @@ function requireAuth() {
 }
 
 function logout() {
-  localStorage.clear();
+  localStorage.removeItem("token");
+  localStorage.removeItem("user_email");
+  localStorage.removeItem("user_name");
+  localStorage.removeItem("user_role");
   window.location.href = "index.html";
 }
 
@@ -259,11 +604,12 @@ async function login() {
   const body = { email: emailVal, password: passVal };
 
   try {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await apiFetch("/auth/login", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+
+    if (!res) return; // 401 handled in apiFetch
 
     const data = await res.json();
 
@@ -323,11 +669,12 @@ async function registerUser() {
   const body = { name, email, phone, dob, profession, password };
 
   try {
-    const res = await fetch(`${API_BASE}/auth/register`, {
+    const res = await apiFetch("/auth/register", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
+
+    if (!res) return;
 
     const data = await res.json();
 
@@ -347,6 +694,61 @@ async function registerUser() {
 }
 
 /* ---------- DASHBOARD ---------- */
+async function loadStockInsights(symbol) {
+  const container = document.getElementById("market-insights");
+  const sentimentBox = document.getElementById("stock-sentiment-container");
+  const newsBox = document.getElementById("stock-news-container");
+  if (!container || !sentimentBox || !newsBox) return;
+
+  container.style.display = "block";
+  sentimentBox.innerHTML = '<span class="loading-mini">Analyzing sentiment...</span>';
+  newsBox.innerHTML = '<span class="loading-mini">Fetching news...</span>';
+
+  try {
+    // 1. Fetch Sentiment
+    const sentRes = await apiFetch(`/stocks/${symbol}/sentiment`);
+    if (sentRes && sentRes.ok) {
+      const sentData = await sentRes.json();
+      const sClass = sentData.sentiment === "Bullish" ? "text-success" :
+        (sentData.sentiment === "Bearish" ? "text-danger" : "text-muted");
+
+      sentimentBox.innerHTML = `
+        <div class="sentiment-badge ${sClass}">
+          <span class="label">Sentiment:</span>
+          <span class="value">${sentData.sentiment}</span>
+          <span class="confidence">${sentData.confidence} Confidence</span>
+        </div>
+      `;
+    }
+
+    // 2. Fetch News
+    const newsRes = await apiFetch(`/stocks/${symbol}/news`);
+    if (newsRes && newsRes.ok) {
+      const newsData = await newsRes.json();
+      const news = newsData.news || [];
+
+      if (news.length === 0) {
+        newsBox.innerHTML = '<p class="text-muted">No recent news found.</p>';
+      } else {
+        newsBox.innerHTML = `
+          <h4>Recent News</h4>
+          <ul class="mini-news-list">
+            ${news.slice(0, 5).map(n => `
+              <li>
+                <a href="${n.link}" target="_blank">${n.title}</a>
+                <span class="news-publisher">${n.publisher}</span>
+              </li>
+            `).join('')}
+          </ul>
+        `;
+      }
+    }
+  } catch (e) {
+    console.error("Insights Error:", e);
+    container.style.display = "none";
+  }
+}
+
 async function loadHistory() {
   const symbolInput = document.getElementById("symbol");
   if (!symbolInput) return;
@@ -357,9 +759,6 @@ async function loadHistory() {
     return;
   }
 
-  const token = requireAuth();
-  if (!token) return;
-
   // Find active period
   const activeBtn = document.querySelector(".period-btn.active");
   const period = activeBtn ? activeBtn.getAttribute("data-period") : "1mo";
@@ -368,15 +767,10 @@ async function loadHistory() {
   if (msg) msg.textContent = "Loading chart...";
 
   try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/history?period=${period}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/stocks/${symbol}/history?period=${period}`);
+    if (!res) return;
 
     if (!res.ok) {
-      if (res.status === 401) {
-        logout();
-        return;
-      }
       const err = await res.json();
       throw new Error(err.message || "Failed to load history");
     }
@@ -395,6 +789,10 @@ async function loadHistory() {
     currentSymbol = symbol;
     renderChart(data, symbol);
 
+    // Fetch News & Sentiment insights
+    loadStockInsights(symbol);
+    fetchValuation(symbol);
+
     if (msg) msg.textContent = "";
 
   } catch (e) {
@@ -407,10 +805,9 @@ async function loadHistory() {
 }
 
 function renderChart(data, symbol) {
-  // Determine currency based on symbol suffix
-  const isIndian = symbol.endsWith(".NS") || symbol.endsWith(".BO");
-  const currencySymbol = isIndian ? "₹" : "$";
-  const currencyCode = isIndian ? "INR" : "USD";
+  // Determine currency based on symbol
+  const currencySymbol = getCurrencySymbol(symbol);
+  const currencyCode = currencySymbol === "₹" ? "INR" : "USD";
 
   const options = {
     series: [{
@@ -587,9 +984,6 @@ async function predict() {
 
   if (!symbol) { alert("Enter symbol first"); return; }
 
-  const token = requireAuth();
-  if (!token) return;
-
   const list = document.getElementById("predictions");
   const msg = document.getElementById("dash-msg");
   if (!list) return;
@@ -597,12 +991,10 @@ async function predict() {
   list.innerHTML = "<li>Loading predictions...</li>";
 
   try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/predict?days=5&interval=${interval}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/stocks/${symbol}/predict?days=5&interval=${interval}`);
+    if (!res) return;
 
     if (!res.ok) {
-      if (res.status === 401) { logout(); return; }
       throw new Error("Prediction API failed");
     }
 
@@ -610,6 +1002,16 @@ async function predict() {
     list.innerHTML = "";
 
     if (data.predictions) {
+      if (data.ai_confidence_score !== undefined) {
+        let confColor = data.ai_confidence_score > 75 ? '#00b894' : data.ai_confidence_score > 50 ? '#fdcb6e' : '#d63031';
+        const confLi = document.createElement("li");
+        confLi.innerHTML = `<span style="color:#b2bec3; font-size:0.85rem;">AI Confidence:</span> <span style="color:${confColor}; font-weight:bold;">${data.ai_confidence_score}%</span>`;
+        confLi.style.marginBottom = "10px";
+        confLi.style.borderBottom = "1px solid #334155";
+        confLi.style.paddingBottom = "5px";
+        list.appendChild(confLi);
+      }
+
       data.predictions.forEach((p, idx) => {
         const li = document.createElement("li");
 
@@ -635,9 +1037,8 @@ async function predict() {
           dateStr = d.toLocaleDateString('en-US', { weekday: 'short' }) + ' ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false });
         }
 
-        // Determine currency based on symbol suffix
-        const isIndian = symbol.endsWith(".NS") || symbol.endsWith(".BO");
-        const currencySymbol = isIndian ? "₹" : "$";
+        // Determine currency based on symbol
+        const currencySymbol = getCurrencySymbol(symbol);
 
         li.innerHTML = `
                <span class="pred-date">${dateStr}</span>
@@ -663,23 +1064,16 @@ async function loadUserPortfolio() {
   const totalEl = document.getElementById("pf-total");
   const countEl = document.getElementById("pf-count");
 
-  if (!totalEl) return;
-
-
-  tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center;">Loading positions...</td></tr>';
+  if (tableBody) tableBody.innerHTML = '<tr><td colspan="8" style="text-align:center;">Loading positions...</td></tr>';
   if (msg) msg.textContent = "";
 
-  try {
-    const res = await fetch(`${API_BASE}/reports/portfolio`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const data = await res.json();
+  if (!totalEl) return;
 
-    if (!res.ok) {
-      if (res.status === 401) { logout(); return; }
-      tableBody.innerHTML = `<tr><td colspan="7" style="text-align:center;">${data.message || "Failed to load"}</td></tr>`;
-      return;
-    }
+  try {
+    const res = await apiFetch("/reports/portfolio");
+    if (!res) { console.error("DEBUG: Portfolio API fetch returned null"); return; }
+    const data = await res.json();
+    console.log("DEBUG: Portfolio data fetched:", data);
 
     // Update Summary
     if (totalEl) totalEl.textContent = data.total_value.toFixed(2);
@@ -696,7 +1090,7 @@ async function loadUserPortfolio() {
     tableBody.innerHTML = "";
 
     if (!data.positions || data.positions.length === 0) {
-      tableBody.innerHTML = '<tr><td colspan="7" style="text-align:center; color:var(--text-muted);">No positions found.</td></tr>';
+      tableBody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:var(--text-muted);">No positions found.</td></tr>';
       return;
     }
 
@@ -719,9 +1113,8 @@ async function loadUserPortfolio() {
       const plClass = plValue >= 0 ? "price-up" : "price-down";
       const sign = plValue >= 0 ? "+" : "";
 
-      // Determine currency based on symbol suffix
-      const isIndian = p.symbol.endsWith(".NS") || p.symbol.endsWith(".BO");
-      const currencySymbol = isIndian ? "₹" : "$";
+      // Determine currency based on symbol
+      const currencySymbol = getCurrencySymbol(p.symbol);
 
       tr.innerHTML = `
         <td>
@@ -745,8 +1138,8 @@ async function loadUserPortfolio() {
     });
 
   } catch (e) {
-    console.error(e);
-    if (tableBody) tableBody.innerHTML = '<tr><td colspan="9" style="text-align:center;">Network Error</td></tr>';
+    console.error("DEBUG: Portfolio Rendering Error:", e);
+    if (tableBody) tableBody.innerHTML = '<tr><td colspan="8" style="text-align:center; color:#ef4444;">Error loading positions. Check console.</td></tr>';
   }
 }
 
@@ -759,14 +1152,11 @@ async function deletePortfolioPosition(symbol) {
   }
 
   try {
-    const res = await fetch(`${API_BASE}/reports/portfolio`, {
+    const res = await apiFetch("/reports/portfolio", {
       method: "DELETE",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify({ symbol })
     });
+    if (!res) return;
 
     const data = await res.json();
 
@@ -837,9 +1227,8 @@ function initPortfolioUI() {
 
       try {
         // Re-use portfolio endpoint
-        const res = await fetch(`${API_BASE}/reports/portfolio`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+        const res = await apiFetch("/reports/portfolio");
+        if (!res) return;
 
         if (!res.ok) throw new Error("Failed to load");
 
@@ -889,14 +1278,11 @@ async function addPortfolioPosition(symbol, quantity, avg_price, purchase_date) 
   if (!token) return;
 
   try {
-    const res = await fetch(`${API_BASE}/reports/portfolio`, {
+    const res = await apiFetch("/reports/portfolio", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify({ symbol, quantity, avg_price, purchase_date })
     });
+    if (!res) return;
 
     const data = await res.json();
     if (res.ok) {
@@ -1015,9 +1401,8 @@ async function fetchWatchlistPrice(symbol) {
   if (!token) return;
 
   try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/history?period=1d`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/stocks/${symbol}/history?period=1d`);
+    if (!res) return;
 
     if (!res.ok) throw new Error("Failed");
 
@@ -1025,17 +1410,18 @@ async function fetchWatchlistPrice(symbol) {
     const data = json.prices;
     if (data && data.length > 0) {
       const latest = data[data.length - 1];
-      const priceDiv = document.querySelector(`#wl-item-${symbol} .wl-price`);
+      const itemEl = document.getElementById(`wl-item-${symbol}`);
+      const priceDiv = itemEl ? itemEl.querySelector(".wl-price") : null;
       if (priceDiv) {
-        // Determine currency based on symbol suffix
-        const isIndian = symbol.endsWith(".NS") || symbol.endsWith(".BO");
-        const currencySymbol = isIndian ? "₹" : "$";
+        // Determine currency based on symbol
+        const currencySymbol = getCurrencySymbol(symbol);
         priceDiv.textContent = `${currencySymbol}${latest.close.toFixed(2)}`;
         priceDiv.style.color = "#fff";
       }
     }
   } catch (e) {
-    const priceDiv = document.querySelector(`#wl-item-${symbol} .wl-price`);
+    const itemEl = document.getElementById(`wl-item-${symbol}`);
+    const priceDiv = itemEl ? itemEl.querySelector(".wl-price") : null;
     if (priceDiv) priceDiv.textContent = "-";
   }
 }
@@ -1044,14 +1430,28 @@ async function fetchWatchlistPrice(symbol) {
 document.addEventListener("DOMContentLoaded", () => {
 
   updateNavbar();
-  initWatchlist();
 
-  // Wiring Buttons
+  if (window.location.pathname.endsWith("/") || window.location.pathname.includes("index.html") || window.location.pathname === "") {
+    if (localStorage.getItem("token")) {
+      loadMorningBrief();
+    }
+  }
+
+  initWatchlist();
+  initTooltips();
+
+  // Wiring Buttons with Sounds
   const loginBtn = document.getElementById("login-btn");
-  if (loginBtn) loginBtn.addEventListener("click", login);
+  if (loginBtn) loginBtn.addEventListener("click", () => { sounds.play('click'); login(); });
 
   const registerBtn = document.getElementById("register-btn");
-  if (registerBtn) registerBtn.addEventListener("click", registerUser);
+  if (registerBtn) registerBtn.addEventListener("click", () => { sounds.play('click'); registerUser(); });
+
+  // Add hover sounds to nav links
+  document.querySelectorAll(".ds-nav-link, .ds-btn").forEach(el => {
+    el.addEventListener("mouseenter", () => sounds.play('hover'));
+    el.addEventListener("click", () => sounds.play('click'));
+  });
 
   const historyBtn = document.getElementById("history-btn");
   if (historyBtn) historyBtn.addEventListener("click", loadHistory);
@@ -1059,12 +1459,16 @@ document.addEventListener("DOMContentLoaded", () => {
   const predictBtn = document.getElementById("predict-btn");
   if (predictBtn) predictBtn.addEventListener("click", predict);
 
+  initOnboarding();
+  initSearchAutocomplete();
+
   // Dashboard specific
   setupPeriodButtons();
 
 
   // Auto Load Dashboard Search
-  if (window.location.pathname.endsWith("dashboard.html")) {
+  if (window.location.pathname.includes("dashboard.html")) {
+
     const urlParams = new URLSearchParams(window.location.search);
     const urlSymbol = urlParams.get('symbol');
     const stored = localStorage.getItem("last_search_symbol");
@@ -1081,24 +1485,9 @@ document.addEventListener("DOMContentLoaded", () => {
         if (localStorage.getItem("token")) loadHistory();
       }
     }
-  }
 
-  // Auto Load Portfolio
-  if (typeof loadUserPortfolio === "function") loadUserPortfolio();
-  if (typeof initPortfolioUI === "function") initPortfolioUI();
-
-  // Global Search Bar
-  const globalSearch = document.getElementById("global-search");
-  if (globalSearch) {
-    globalSearch.addEventListener("keydown", (e) => {
-      if (e.key === "Enter") {
-        const val = globalSearch.value.trim().toUpperCase();
-        if (val) {
-          localStorage.setItem("last_search_symbol", val);
-          window.location.href = "dashboard.html";
-        }
-      }
-    });
+    // Load Phase 3 Market Intelligence Widgets
+    fetchMarketIntell();
   }
 
   /* ---------- VIRTUAL TRADING INIT ---------- */
@@ -1106,165 +1495,29 @@ document.addEventListener("DOMContentLoaded", () => {
   if (tradeBtn) tradeBtn.addEventListener("click", openTradeModal);
 
   initWalletDisplay();
-  initTradePage(); // New
+
+  // Portfolio Page Specific
+  if (window.location.pathname.includes("portfolio.html")) {
+    console.log("Initializing Portfolio Page...");
+    initPortfolioUI();
+    loadUserPortfolio();
+    renderPortfolioAnalytics(); // Phase 3 Portfolio Analytics
+  }
+
+  // Trade Page Specific
+  if (window.location.pathname.includes("trade.html")) {
+    console.log("Initializing Trade Page...");
+    initTradePage();
+  }
 
 }); // End of Global Initialization
 
-/* ---------- VIRTUAL TRADING LOGIC (TRADE PAGE) ---------- */
-let pageTradeMode = 'buy'; // 'buy' or 'sell'
-let pageCurrentPrice = 0;
-
-async function initTradePage() {
-  const symbolInput = document.getElementById("trade-page-symbol");
-  const fetchBtn = document.getElementById("fetch-price-btn");
-
-  // Safety check: if we are not on trade.html, these IDs won't exist.
-  if (!symbolInput || !fetchBtn) return;
-
-  // Check URL params for auto-loading
-  const urlParams = new URLSearchParams(window.location.search);
-  const urlSymbol = urlParams.get('symbol');
-
-  if (urlSymbol) {
-    symbolInput.value = urlSymbol;
-    await loadTradeSymbol(urlSymbol);
-  }
-
-  fetchBtn.addEventListener("click", () => {
-    const val = symbolInput.value.trim().toUpperCase();
-    if (val) loadTradeSymbol(val);
-  });
-
-  // Also allow Enter key
-  symbolInput.addEventListener("keydown", (e) => {
-    if (e.key === "Enter") {
-      const val = symbolInput.value.trim().toUpperCase();
-      if (val) loadTradeSymbol(val);
-    }
-  });
-}
-
-async function loadTradeSymbol(symbol) {
-  const interfaceDiv = document.getElementById("trade-interface");
-  const emptyState = document.getElementById("trade-empty-state");
-  const priceDisplay = document.getElementById("page-price-display");
-  const symbolDisplay = document.getElementById("page-symbol-display");
-
-  if (!interfaceDiv) return;
-
-  if (emptyState) emptyState.style.display = "none"; // Hide empty state
-  interfaceDiv.style.display = "block"; // Show interface (was flex or block? using block is fine)
-
-  symbolDisplay.textContent = symbol;
-  priceDisplay.textContent = "Fetching...";
-  priceDisplay.style.color = "#94a3b8";
-
-  // 1. Get Price
-  try {
-    const token = localStorage.getItem("token");
-    if (!token) {
-      priceDisplay.textContent = "Please login";
-      return;
-    }
-
-    const headers = { Authorization: `Bearer ${token}` };
-
-    // Use 1d period to get latest close
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/history?period=1d`, { headers });
-
-    if (res.status === 401) {
-      priceDisplay.textContent = "Session expired";
-      alert("Session expired. Please log in again.");
-      localStorage.removeItem("token");
-      window.location.href = "index.html";
-      return;
-    }
-
-    if (!res.ok) {
-      priceDisplay.textContent = "Error";
-      return;
-    }
-
-    const json = await res.json();
-
-    if (json.prices && json.prices.length > 0) {
-      pageCurrentPrice = json.prices[json.prices.length - 1].close;
-      priceDisplay.textContent = `Current Price: ${formatCurrency(pageCurrentPrice, symbol)}`;
-      priceDisplay.style.color = "#fff"; // Was var(--trade-buy) in CSS but #fff is fine for contrast
-    } else {
-      priceDisplay.textContent = "Price unavailable";
-      pageCurrentPrice = 0;
-    }
-  } catch (e) {
-    console.error(e);
-    priceDisplay.textContent = "Network Error";
-  }
-
-  // 2. Reset Quantity
-  document.getElementById("page-quantity").value = 1;
-  updatePageTradeTotal();
-
-  // 3. Fetch Wallet/Holdings
-  fetchPageWalletAndHoldings(symbol);
-
-  // 4. Load Chart
-  loadTradeChart(symbol, tradeCurrentRange);
-}
-
-// Helper for currency formatting
-function formatCurrency(val, symbol) {
-  if (!symbol) return `$${val.toFixed(2)}`;
-  const isIn = symbol.endsWith(".NS") || symbol.endsWith(".BO");
-  const sign = isIn ? "₹" : "$";
-  return `${sign}${val.toFixed(2)}`;
-}
-
-
-function updatePageTradeTotal() {
-  const qty = document.getElementById("page-quantity").value;
-  const symbol = document.getElementById("page-symbol-display").textContent;
-  const total = (qty * pageCurrentPrice).toFixed(2);
-  const el = document.getElementById("page-total");
-
-  const isIn = symbol.endsWith(".NS") || symbol.endsWith(".BO");
-
-  if (isIn) {
-    // 1 USD = 84 INR approx
-    const usdEst = (total / 84).toFixed(2);
-    el.textContent = `₹${total} (≈$${usdEst})`;
-    el.style.fontSize = "0.9rem"; // slightly smaller to fit
-  } else {
-    el.textContent = `$${total}`;
-    el.style.fontSize = "1.1rem";
-  }
-}
-
-
-function setPageTradeMode(mode) {
-  pageTradeMode = mode;
-  document.querySelectorAll(".trade-tab").forEach(t => t.classList.remove("active-buy", "active-sell"));
-
-  const btn = document.getElementById("page-submit-btn");
-
-  if (mode === 'buy') {
-    document.getElementById("page-tab-buy").classList.add("active-buy");
-    btn.textContent = "Place Buy Order";
-    btn.className = "submit-order-btn btn-buy";
-  } else {
-    document.getElementById("page-tab-sell").classList.add("active-sell");
-    btn.textContent = "Place Sell Order";
-    btn.className = "submit-order-btn btn-sell";
-  }
-}
 
 async function fetchPageWalletAndHoldings(symbol) {
-  const token = localStorage.getItem("token");
-  if (!token) return;
-
   try {
-    const res = await fetch(`${API_BASE}/reports/portfolio`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/reports/portfolio");
+    if (!res) return;
+
     const data = await res.json();
 
     if (data.wallet_balance !== undefined) {
@@ -1286,6 +1539,10 @@ async function fetchPageWalletAndHoldings(symbol) {
     console.error("Error fetching trade info", e);
   }
 }
+
+// --- Global Trade Page State ---
+let pageTradeMode = 'buy';
+let pageCurrentPrice = 0;
 
 async function executePageTrade() {
   const qtyInput = document.getElementById("page-quantity");
@@ -1319,20 +1576,19 @@ async function executePageTrade() {
   msg.style.color = "#ccc";
 
   try {
-    const res = await fetch(`${API_BASE}${endpoint}`, {
+    const res = await apiFetch(endpoint, {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify({ symbol, quantity: qty })
     });
+
+    if (!res) return;
 
     const data = await res.json();
 
     if (res.ok) {
       msg.textContent = `Success! ${pageTradeMode.toUpperCase()} executed.`;
       msg.style.color = "#10b981";
+      sounds.play('clink');
 
       if (data.new_balance !== undefined) {
         const formatted = `$${data.new_balance.toFixed(2)}`;
@@ -1381,16 +1637,12 @@ async function loadAdminUsers() {
   const tableBody = document.getElementById("users-table-body");
   if (!tableBody) return;
 
-  const token = requireAuth();
-  if (!token) return;
-
   const msg = document.getElementById("admin-msg");
   if (msg) msg.textContent = "Loading users...";
 
   try {
-    const res = await fetch(`${API_BASE}/admin/users`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/admin/users");
+    if (!res) return;
     const data = await res.json();
 
     if (!res.ok) {
@@ -1538,9 +1790,8 @@ function initContactForm() {
     };
 
     try {
-      const res = await fetch(`${API_BASE}/contact`, {
+      const res = await apiFetch("/contact", {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
         body: JSON.stringify(formData)
       });
 
@@ -1588,9 +1839,8 @@ async function loadAdminMessages() {
   tableBody.innerHTML = '<tr><td colspan="8" style="text-align:center;">Loading...</td></tr>';
 
   try {
-    const res = await fetch(`${API_BASE}/admin/messages`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/admin/messages");
+    if (!res) return;
 
     const data = await res.json();
 
@@ -1784,15 +2034,11 @@ async function loadAdmins() {
   const tableBody = document.getElementById("admins-table-body");
   if (!tableBody) return;
 
-  const token = requireAuth();
-  if (!token) return;
-
   tableBody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Loading...</td></tr>';
 
   try {
-    const res = await fetch(`${API_BASE}/admin/users`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/admin/users");
+    if (!res) return;
 
     if (!res.ok) throw new Error("Failed to load users");
     const data = await res.json();
@@ -1838,15 +2084,11 @@ async function loadAdminLogs() {
   const tableBody = document.getElementById("logs-table-body");
   if (!tableBody) return;
 
-  const token = requireAuth();
-  if (!token) return;
-
   tableBody.innerHTML = '<tr><td colspan="5" style="text-align:center;">Loading logs...</td></tr>';
 
   try {
-    const res = await fetch(`${API_BASE}/admin/logs`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/admin/logs");
+    if (!res) return;
 
     if (res.status === 403) {
       tableBody.innerHTML = '<tr><td colspan="5" style="text-align:center; color:#ef4444;">Access Denied: Super Admin only.</td></tr>';
@@ -1886,18 +2128,13 @@ async function loadAdminLogs() {
 async function promoteUser(userId, email) {
   if (!confirm(`Promote ${email} to Admin?`)) return;
 
-  const token = requireAuth();
-  if (!token) return;
-
   try {
-    const res = await fetch(`${API_BASE}/admin/promote`, {
+    const res = await apiFetch("/admin/promote", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify({ user_id: userId })
     });
+    if (!res) return;
+
     const data = await res.json();
     alert(data.message);
     if (res.ok) {
@@ -1913,18 +2150,13 @@ async function promoteUser(userId, email) {
 async function revokeAdmin(userId, email) {
   if (!confirm(`Revoke Admin privileges from ${email}?`)) return;
 
-  const token = requireAuth();
-  if (!token) return;
-
   try {
-    const res = await fetch(`${API_BASE}/admin/revoke`, {
+    const res = await apiFetch("/admin/revoke", {
       method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        Authorization: `Bearer ${token}`
-      },
       body: JSON.stringify({ user_id: userId })
     });
+    if (!res) return;
+
     const data = await res.json();
     alert(data.message);
     if (res.ok) {
@@ -1953,10 +2185,10 @@ async function confirmDeleteUser(userId, userEmail) {
 
   try {
     // API endpoint call
-    const res = await fetch(`${API_BASE}/admin/users/${userId}`, {
-      method: "DELETE",
-      headers: { Authorization: `Bearer ${token}` }
+    const res = await apiFetch(`/admin/users/${userId}`, {
+      method: "DELETE"
     });
+    if (!res) return;
 
     const data = await res.json();
 
@@ -1983,9 +2215,8 @@ async function loadSystemReport() {
   if (!token) return;
 
   try {
-    const res = await fetch(`${API_BASE}/admin/system-stats`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch("/admin/system-stats");
+    if (!res) return;
 
     if (!res.ok) throw new Error(`Status: ${res.status}`);
     const data = await res.json();
@@ -2223,10 +2454,10 @@ async function resetBalance() {
   if (!token) { alert("Please login"); return; }
 
   try {
-    const res = await fetch(`${API_BASE}/wallet/reset`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${token}` }
+    const res = await apiFetch("/wallet/reset", {
+      method: "POST"
     });
+    if (!res) return;
 
     const data = await res.json();
     if (res.ok) {
@@ -2252,234 +2483,6 @@ async function resetBalance() {
 
 
 
-/* ---------- PROFESSIONAL TRADE DASHBOARD ---------- */
-
-let tradeChart = null; // ApexCharts instance
-let tradeCurrentRange = '1d';
-
-async function initTradeDashboard() {
-  const symbol = document.getElementById("trade-page-symbol").value.trim().toUpperCase() || "TCS.NS"; // Default
-
-  // 1. Load Chart
-  await loadTradeChart(symbol, tradeCurrentRange);
-
-  // 2. Load Positions Tab
-  loadTradePositions();
-
-  // 3. Load History Tab
-  loadTradeHistory();
-}
-
-async function loadTradeChart(symbol, range) {
-  const container = document.querySelector("#trade-chart-container");
-  if (!container) return;
-
-  container.innerHTML = '<div style="color:#aaa; text-align:center; padding-top:150px;">Loading Chart...</div>';
-
-  const token = localStorage.getItem("token");
-  if (!token) {
-    container.innerHTML = '<div style="color:#aaa; text-align:center; padding-top:150px;">Please Login to view Chart</div>';
-    return;
-  }
-
-  try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/history?period=${range}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-
-    if (!res.ok) throw new Error("Chart data failed");
-
-    const json = await res.json();
-    const data = json.prices;
-
-    renderTradeChart(data, symbol);
-  } catch (e) {
-    console.error(e);
-    container.innerHTML = '<div style="color:#ef4444; text-align:center; padding-top:150px;">Chart Failed</div>';
-  }
-}
-
-function renderTradeChart(data, symbol) {
-  const container = document.querySelector("#trade-chart-container");
-  container.innerHTML = "";
-
-  const options = {
-    series: [{
-      name: 'Price',
-      data: data.map(d => ({ x: new Date(d.date), y: d.close }))
-    }],
-    chart: {
-      type: 'area', // Professional look
-      height: 350,
-      background: 'transparent',
-      toolbar: { show: false },
-      zoom: { enabled: false }
-    },
-    dataLabels: { enabled: false },
-    stroke: { curve: 'smooth', width: 2, colors: ['#3b82f6'] },
-    fill: {
-      type: 'gradient',
-      gradient: {
-        shadeIntensity: 1,
-        opacityFrom: 0.3,
-        opacityTo: 0.0,
-        stops: [0, 90, 100],
-        colorStops: []
-      }
-    },
-    theme: { mode: 'dark' },
-    xaxis: {
-      type: 'datetime',
-      tooltip: { enabled: false },
-      axisBorder: { show: false },
-      axisTicks: { show: false },
-      labels: { style: { colors: '#64748b' } }
-    },
-    yaxis: {
-      opposite: true, // Price on right like pro platforms
-      labels: {
-        style: { colors: '#64748b' },
-        formatter: (val) => val.toFixed(2)
-      }
-    },
-    grid: {
-      borderColor: 'rgba(255,255,255,0.05)',
-      strokeDashArray: 4,
-    },
-    tooltip: {
-      theme: 'dark',
-      x: { format: 'dd MMM HH:mm' }
-    }
-  };
-
-  tradeChart = new ApexCharts(container, options);
-  tradeChart.render();
-
-  // Update Title
-  document.getElementById("chart-title").textContent = `${symbol} Price Chart`;
-}
-
-function setTradeChartRange(range) {
-  tradeCurrentRange = range;
-
-  // Sub-nav active state
-  document.querySelectorAll(".chart-controls .t-btn").forEach(b => b.classList.remove("active"));
-  document.querySelector(`.chart-controls .t-btn[data-range="${range}"]`).classList.add("active");
-
-  const symbol = document.getElementById("page-symbol-display").textContent;
-  if (symbol && symbol !== "---") loadTradeChart(symbol, range);
-}
-
-function switchTradeTab(tab) {
-  // 1. Tabs UI
-  document.querySelectorAll(".tab-btn").forEach(b => b.classList.remove("active"));
-  // Find button by text mostly or index. 
-  // Simple check:
-  const btns = document.querySelectorAll(".tab-btn");
-  if (tab === 'positions') btns[0].classList.add("active");
-  else btns[1].classList.add("active");
-
-  // 2. Content UI
-  document.querySelectorAll(".tab-content").forEach(c => c.classList.remove("active"));
-  document.getElementById(`tab-content-${tab}`).classList.add("active");
-
-  // 3. Data Refresh
-  if (tab === 'positions') loadTradePositions();
-  else loadTradeHistory();
-}
-
-async function loadTradePositions() {
-  const tbody = document.getElementById("trade-positions-body");
-  if (!tbody) return;
-
-  const token = localStorage.getItem("token");
-  if (!token) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/reports/portfolio`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    const data = await res.json();
-
-    tbody.innerHTML = "";
-
-    if (!data.positions || data.positions.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:1rem;">No Open Positions</td></tr>`;
-      return;
-    }
-
-    data.positions.forEach(p => {
-      const pl = Number(p.profit_loss);
-      const plClass = pl >= 0 ? 'text-green' : 'text-red'; // assume utility classes or inline style
-      const plColor = pl >= 0 ? '#10b981' : '#ef4444';
-
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-            <td style="font-weight:600; color:#fff;">${p.symbol}</td>
-            <td>${p.quantity}</td>
-            <td>${Number(p.avg_price).toFixed(2)}</td>
-            <td>${Number(p.latest_price).toFixed(2)}</td>
-            <td style="color:${plColor}">${pl.toFixed(2)}</td>
-            <td>
-                <button onclick="tradeSelectSymbol('${p.symbol}')" style="background:rgba(255,255,255,0.1); border:none; color:#fff; padding:2px 8px; border-radius:4px; cursor:pointer;">Trade</button>
-            </td>
-        `;
-      tbody.appendChild(tr);
-    });
-
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-async function loadTradeHistory() {
-  const tbody = document.getElementById("trade-history-body");
-  if (!tbody) return;
-
-  const token = localStorage.getItem("token");
-  if (!token) return;
-
-  try {
-    const res = await fetch(`${API_BASE}/reports/transactions`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-
-    const data = await res.json();
-    tbody.innerHTML = "";
-
-    if (!data.transactions || data.transactions.length === 0) {
-      tbody.innerHTML = `<tr><td colspan="6" style="text-align:center; color:#64748b; padding:1rem;">No recent activity</td></tr>`;
-      return;
-    }
-
-    data.transactions.forEach(t => {
-      const typeColor = t.type === 'BUY' ? '#10b981' : '#ef4444'; // Green / Red
-      const tr = document.createElement("tr");
-      tr.innerHTML = `
-            <td style="color:#94a3b8; font-size:0.85rem;">${new Date(t.timestamp).toLocaleDateString()}</td>
-            <td style="font-weight:600;">${t.symbol}</td>
-            <td style="color:${typeColor}; font-weight:700;">${t.type}</td>
-            <td>${t.quantity}</td>
-            <td>${Number(t.price).toFixed(2)}</td>
-            <td>${Number(t.total_amount).toFixed(2)}</td>
-        `;
-      tbody.appendChild(tr);
-    });
-
-  } catch (e) {
-    console.error(e);
-  }
-}
-
-function tradeSelectSymbol(symbol) {
-  const input = document.getElementById("trade-page-symbol");
-  if (input) {
-    input.value = symbol;
-    document.getElementById("fetch-price-btn").click();
-    // Scroll to top
-    window.scrollTo({ top: 0, behavior: 'smooth' });
-  }
-}
 
 /* ---------- SEARCH BAR & URL PARAMS LOGIC ---------- */
 document.addEventListener('DOMContentLoaded', () => {
@@ -2558,11 +2561,145 @@ document.addEventListener('DOMContentLoaded', () => {
   }
 });
 
+// Global exports for trade.html inline handlers
+window.setTradeChartRange = setTradeChartRange;
+window.switchTradeTab = switchTradeTab;
+window.executePageTrade = executePageTrade;
+window.updatePageTradeTotal = updatePageTradeTotal;
+window.setPageTradeMode = setPageTradeMode;
+window.resetBalance = resetBalance;
+window.fetchTradePageData = fetchTradePageData;
+
+function setPageTradeMode(mode) {
+  pageTradeMode = mode;
+  const buyBtn = document.getElementById("page-tab-buy");
+  const sellBtn = document.getElementById("page-tab-sell");
+  const submitBtn = document.getElementById("page-submit-btn");
+
+  if (mode === 'buy') {
+    if (buyBtn) buyBtn.classList.add("active-buy");
+    if (sellBtn) sellBtn.classList.remove("active-sell");
+    if (submitBtn) {
+      submitBtn.classList.remove("btn-sell");
+      submitBtn.classList.add("btn-buy");
+      submitBtn.textContent = "Place Buy Order";
+    }
+  } else {
+    if (buyBtn) buyBtn.classList.remove("active-buy");
+    if (sellBtn) sellBtn.classList.add("active-sell");
+    if (submitBtn) {
+      submitBtn.classList.remove("btn-buy");
+      submitBtn.classList.add("btn-sell");
+      submitBtn.textContent = "Place Sell Order";
+    }
+  }
+  updatePageTradeTotal();
+}
+
+function updatePageTradeTotal() {
+  const qtyInput = document.getElementById("page-quantity");
+  const totalVal = document.getElementById("page-total");
+  if (!qtyInput || !totalVal) return;
+
+  const qty = parseFloat(qtyInput.value) || 0;
+  const total = qty * pageCurrentPrice;
+
+  const symbol = document.getElementById('page-symbol-display').textContent;
+  const currencySymbol = getCurrencySymbol(symbol);
+  totalVal.textContent = currencySymbol + total.toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+async function loadTradePositions() {
+  const tbody = document.getElementById("trade-positions-body");
+  if (!tbody) return;
+
+  try {
+    const res = await apiFetch("/reports/portfolio");
+    if (!res) return;
+    const data = await res.json();
+    const positions = data.positions || [];
+
+    tbody.innerHTML = "";
+    if (positions.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#64748b;">No open positions</td></tr>';
+      return;
+    }
+
+    positions.forEach(p => {
+      const tr = document.createElement("tr");
+      const pl = p.profit_loss || 0;
+      const plClass = pl >= 0 ? "text-success" : "text-danger";
+
+      const symbol = p.symbol;
+      const cur = getCurrencySymbol(symbol);
+
+      tr.innerHTML = `
+        <td style="font-weight:600; color:#fff;">${p.symbol}</td>
+        <td>${p.quantity}</td>
+        <td>${cur}${Number(p.avg_price || 0).toFixed(2)}</td>
+        <td>${cur}${Number(p.latest_price || 0).toFixed(2)}</td>
+        <td class="${plClass}">${cur}${Number(p.profit_loss || 0).toFixed(2)}</td>
+        <td>
+          <button onclick="document.getElementById('trade-page-symbol').value='${p.symbol}'; fetchTradePageData('${p.symbol}'); setPageTradeMode('sell');" 
+                  style="background:rgba(239,68,68,0.1); color:#ef4444; border:1px solid rgba(239,68,68,0.2); border-radius:4px; padding:2px 8px; font-size:0.75rem; cursor:pointer;">
+            SELL
+          </button>
+        </td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (e) {
+    console.error("Load Positions Error:", e);
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#ef4444;">Error loading</td></tr>';
+  }
+}
+
+async function loadTradeHistory() {
+  const tbody = document.getElementById("trade-history-body");
+  if (!tbody) return;
+
+  try {
+    const res = await apiFetch("/reports/transactions");
+    if (!res) return;
+    const data = await res.json();
+    const txs = data.transactions || [];
+
+    tbody.innerHTML = "";
+    if (txs.length === 0) {
+      tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#64748b;">No recent orders</td></tr>';
+      return;
+    }
+
+    txs.forEach(t => {
+      const tr = document.createElement("tr");
+      const typeClass = t.type === 'BUY' ? "text-success" : "text-danger";
+      const symbol = t.symbol;
+      const cur = getCurrencySymbol(symbol);
+
+      tr.innerHTML = `
+        <td style="color:#64748b; font-size:0.8rem;">${new Date(t.timestamp).toLocaleDateString()}</td>
+        <td style="font-weight:600;">${t.symbol}</td>
+        <td class="${typeClass}" style="font-weight:600; font-size:0.8rem;">${t.type}</td>
+        <td>${t.quantity}</td>
+        <td>${cur}${Number(t.price || 0).toFixed(2)}</td>
+        <td>${cur}${Number(t.total_amount || 0).toFixed(2)}</td>
+      `;
+      tbody.appendChild(tr);
+    });
+  } catch (e) {
+    console.error("Load History Error:", e);
+    tbody.innerHTML = '<tr><td colspan="6" style="text-align:center; color:#ef4444;">Error loading</td></tr>';
+  }
+}
+
 function initTradePage() {
   console.log('Initializing Trade Page...');
 
   // Initialize empty chart
   initTradeChart();
+
+  // Set default mode
+  setPageTradeMode('buy');
 
   // Load initial data if symbol is present
   const symbolInput = document.getElementById('trade-page-symbol');
@@ -2607,15 +2744,30 @@ async function fetchStockPriceForTrade(symbol) {
   if (!token) return;
 
   try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/quote`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/stocks/${symbol}/quote`);
+    if (!res) return;
     if (res.ok) {
       const data = await res.json();
-      const price = data.price;
+      pageCurrentPrice = data.price;
+
       // Update displays
       document.getElementById('page-symbol-display').textContent = symbol;
-      document.getElementById('page-price-display').textContent = '$' + price.toFixed(2);
+      const cur = getCurrencySymbol(symbol);
+      document.getElementById('page-price-display').textContent = cur + pageCurrentPrice.toFixed(2);
+
+      // Reset Quantity
+      const qtyInput = document.getElementById("page-quantity");
+      if (qtyInput) qtyInput.value = 1;
+
+      // Update Total
+      if (typeof updatePageTradeTotal === 'function') {
+        updatePageTradeTotal();
+      }
+
+      // Fetch Wallet & Holdings
+      if (typeof fetchPageWalletAndHoldings === 'function') {
+        fetchPageWalletAndHoldings(symbol);
+      }
     }
   } catch (e) { console.error('Trade Price Error:', e); }
 }
@@ -2678,9 +2830,8 @@ async function loadTradeChart(symbol, range) {
   if (!token) return;
 
   try {
-    const res = await fetch(`${API_BASE}/stocks/${symbol}/history?period=${range}`, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
+    const res = await apiFetch(`/stocks/${symbol}/history?period=${range}`);
+    if (!res) return;
 
     if (!res.ok) throw new Error('Chart data fetch failed');
 
@@ -2724,21 +2875,547 @@ function setTradeChartRange(range) {
 
 function switchTradeTab(tabName) {
   // 1. Tabs UI
-  document.querySelectorAll('.data-tables-section .tab-btn').forEach(b => b.classList.remove('active'));
-
   const btns = document.querySelectorAll('.data-tables-section .tab-btn');
-  if (btns.length >= 2) {
-    if (tabName === 'positions') btns[0].classList.add('active');
-    else btns[1].classList.add('active');
-  }
+  btns.forEach(b => b.classList.remove('active'));
+
+  if (tabName === 'positions' && btns.length > 0) btns[0].classList.add('active');
+  else if (tabName === 'history' && btns.length > 1) btns[1].classList.add('active');
+  else if (tabName === 'backtest' && btns.length > 2) btns[2].classList.add('active');
 
   // 2. Content UI
-  document.querySelectorAll('.data-tables-section .tab-content').forEach(c => c.classList.remove('active'));
+  document.querySelectorAll('.data-tables-section .tab-content').forEach(c => {
+    c.style.display = 'none';
+  });
   const content = document.getElementById(`tab-content-${tabName}`);
-  if (content) content.classList.add('active');
+  if (content) content.style.display = 'block';
 
   // 3. Load Data
   if (tabName === 'positions') loadTradePositions();
-  else loadTradeHistory();
+  else if (tabName === 'history') loadTradeHistory();
+  // backtest doesn't auto-load, user must click run
 }
 
+/* =========================================
+   PHASE 3: MARKET INTELLIGENCE & ANALYTICS
+   ========================================= */
+
+async function fetchMarketIntell() {
+  console.log("Fetching Market Intelligence data...");
+
+  // 1. Gainers / Losers
+  try {
+    const glBar = document.getElementById("market-gl-bar");
+    const glContent = document.getElementById("market-gl-content");
+    if (glBar && glContent) {
+      glBar.style.display = "flex"; // Fix: use "flex" to preserve CSS flex layout
+      const res = await apiFetch("/market/gainers-losers");
+      if (res && res.ok) {
+        const data = await res.json();
+        let html = "";
+
+        // Render Gainers
+        data.gainers.forEach(g => {
+          const cur = getCurrencySymbol(g.symbol);
+          html += `<span class="ticker-item"><span class="ticker-label">${g.symbol}</span> <span class="ticker-value up">${cur}${g.price.toFixed(2)} (▲ ${g.change_pct.toFixed(2)}%)</span></span><span class="ticker-sep">|</span>`;
+        });
+
+        // Render Losers
+        data.losers.forEach(l => {
+          const cur = getCurrencySymbol(l.symbol);
+          html += `<span class="ticker-item"><span class="ticker-label">${l.symbol}</span> <span class="ticker-value down">${cur}${l.price.toFixed(2)} (▼ ${Math.abs(l.change_pct).toFixed(2)}%)</span></span><span class="ticker-sep">|</span>`;
+        });
+
+        // Set HTML to marquee content with modern animation structure
+        // Wrapping both sets of items in one .ticker div ensures they stay on one line.
+        // Increased animation duration via inline style to 60s for a slower, more readable scroll.
+        glContent.innerHTML = `
+          <div class="ticker-anim-container" style="animation-duration: 100s;">
+            <div class="ticker">
+              ${html}
+              ${html}
+            </div>
+          </div>
+        `;
+      } else {
+        glBar.style.display = "none";
+      }
+    }
+  } catch (e) {
+    console.error("Gainers/Losers Fetch Error:", e);
+    const glBar = document.getElementById("market-gl-bar");
+    if (glBar) glBar.style.display = "none";
+  }
+
+  // 2. Sector Heatmap
+  try {
+    const heatmapContent = document.getElementById("sector-heatmap-content");
+    if (heatmapContent) {
+      const res = await apiFetch("/market/sector-heatmap");
+      if (res && res.ok) {
+        const data = await res.json();
+        const sectors = data.sectors || {};
+        let count = 0;
+        heatmapContent.innerHTML = "";
+
+        for (const [sector, perf] of Object.entries(sectors)) {
+          count++;
+          const val = parseFloat(perf);
+          const colorClass = val >= 0 ? "bg-success-dim text-success" : "bg-danger-dim text-danger";
+          const sign = val >= 0 ? "+" : "";
+
+          heatmapContent.innerHTML += `
+            <div class="sector-block ${colorClass}" style="padding: 0.8rem; border-radius: 6px; text-align: center; border: 1px solid rgba(255,255,255,0.05);">
+              <div style="font-size: 0.8rem; font-weight: 600; margin-bottom: 0.2rem; color: #cbd5e1;">${sector}</div>
+              <div style="font-size: 1.1rem; font-weight: 700;">${sign}${val.toFixed(2)}%</div>
+            </div>
+          `;
+        }
+
+        if (count === 0) {
+          heatmapContent.innerHTML = '<span class="text-muted">No sector data available.</span>';
+        }
+      } else {
+        heatmapContent.innerHTML = '<span class="text-danger">Failed to load heatmap.</span>';
+      }
+    }
+  } catch (e) {
+    console.error("Sector Heatmap Error:", e);
+    const heatmapContent = document.getElementById("sector-heatmap-content");
+    if (heatmapContent) heatmapContent.innerHTML = '<span class="text-danger">Error loading heatmap.</span>';
+  }
+
+  // 3. Unusual Volume
+  try {
+    const volumeList = document.getElementById("unusual-volume-list");
+    if (volumeList) {
+      const res = await apiFetch("/market/unusual-volume");
+      if (res && res.ok) {
+        const data = await res.json();
+        const alerts = data.alerts || [];
+        volumeList.innerHTML = "";
+
+        if (alerts.length === 0) {
+          volumeList.innerHTML = '<li class="text-muted">No unusual volume detected.</li>';
+        } else {
+          alerts.forEach(a => {
+            volumeList.innerHTML += `
+              <li style="display: flex; justify-content: space-between; align-items: center; padding: 0.5rem; background: rgba(255,255,255,0.02); border-radius: 6px; margin-bottom: 0.5rem;">
+                <span style="font-weight: 600; color: #fff;">${a.symbol}</span>
+                <span style="display: flex; align-items: center; gap: 0.5rem;">
+                  <span style="font-size: 0.8rem; color: #94a3b8;">Vol Ratio:</span>
+                  <span class="text-warning" style="font-weight: 700; display: flex; align-items: center; gap: 0.2rem;">
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
+                    ${a.volume_ratio.toFixed(1)}x
+                  </span>
+                </span>
+              </li>
+            `;
+          });
+        }
+      } else {
+        volumeList.innerHTML = '<li class="text-danger">Failed to load volume alerts.</li>';
+      }
+    }
+  } catch (e) {
+    console.error("Unusual Volume Error:", e);
+    const volumeList = document.getElementById("unusual-volume-list");
+    if (volumeList) volumeList.innerHTML = '<li class="text-danger">Error loading alerts.</li>';
+  }
+}
+
+async function renderPortfolioAnalytics() {
+  console.log("Fetching Portfolio Analytics...");
+  const panel = document.getElementById("portfolio-analytics-panel");
+  if (!panel) return;
+
+  const token = requireAuth();
+  if (!token) return;
+
+  try {
+    const res = await apiFetch("/portfolio/analytics");
+    if (res && res.ok) {
+      const data = await res.json();
+
+      // If portfolio is empty, hide analytics panel
+      if (!data.allocation || data.allocation.length === 0) {
+        panel.style.display = "none";
+        return;
+      }
+
+      panel.style.display = "grid"; // Make it visible
+
+      // Update Advanced Metrics
+      const bestEl = document.getElementById("best-performer");
+      const bestPl = document.getElementById("best-pl");
+      if (data.best_performer && bestEl && bestPl) {
+        bestEl.textContent = data.best_performer.symbol;
+        const cur = getCurrencySymbol(data.best_performer.symbol);
+        bestPl.textContent = cur + data.best_performer.profit_loss.toFixed(2);
+      }
+
+      const worstEl = document.getElementById("worst-performer");
+      const worstPl = document.getElementById("worst-pl");
+      if (data.worst_performer && worstEl && worstPl) {
+        worstEl.textContent = data.worst_performer.symbol;
+        const cur = getCurrencySymbol(data.worst_performer.symbol);
+        worstPl.textContent = cur + data.worst_performer.profit_loss.toFixed(2);
+      }
+
+      const divScore = document.getElementById("diversity-score");
+      if (divScore) divScore.textContent = data.diversity_score + '/100';
+
+      const totPl = document.getElementById("total-pl-advanced");
+      if (totPl) {
+        const pl = data.total_profit_loss || 0;
+        totPl.textContent = '₹' + pl.toFixed(2);
+        totPl.className = "ds-stat-value " + (pl >= 0 ? "text-success" : "text-danger");
+      }
+
+      // Render Pie Chart
+      const pieContainer = document.querySelector("#portfolio-pie-chart");
+      if (pieContainer) {
+        pieContainer.innerHTML = "";
+
+        const seriesData = [];
+        const labelsData = [];
+        data.allocation.forEach(a => {
+          seriesData.push(a.value);
+          labelsData.push(a.symbol);
+        });
+
+        const options = {
+          series: seriesData,
+          labels: labelsData,
+          chart: {
+            type: 'donut',
+            height: 250,
+            background: 'transparent',
+            animations: { enabled: true }
+          },
+          theme: { mode: 'dark' },
+          plotOptions: {
+            pie: {
+              donut: {
+                size: '65%',
+                labels: {
+                  show: true,
+                  name: { show: true },
+                  value: {
+                    show: true,
+                    formatter: function (val) {
+                      return "₹" + parseFloat(val).toFixed(2);
+                    }
+                  },
+                  total: {
+                    show: true,
+                    showAlways: true,
+                    label: 'Total Value',
+                    formatter: function (w) {
+                      const total = w.globals.seriesTotals.reduce((a, b) => a + b, 0);
+                      return "₹" + total.toFixed(2);
+                    }
+                  }
+                }
+              }
+            }
+          },
+          stroke: { show: false },
+          dataLabels: { enabled: false },
+          legend: { position: 'right' }
+        };
+
+        const chart = new ApexCharts(pieContainer, options);
+        chart.render();
+      }
+
+    } else {
+      console.error("Failed to load portfolio analytics");
+    }
+  } catch (e) {
+    console.error("Portfolio Analytics Fetch Error:", e);
+  }
+}
+
+/* ---------- STRATEGY & FINANCIAL MODELING (PHASE 4) ---------- */
+async function fetchValuation(symbol) {
+  const panel = document.getElementById("stock-valuation");
+  const content = document.getElementById("valuation-content");
+  if (!panel || !content) return;
+
+  panel.style.display = "block";
+  content.innerHTML = '<span class="loading-mini">Calculating Intrinsic Value...</span>';
+
+  try {
+    const res = await apiFetch(`/valuation/${symbol}`);
+    if (!res || !res.ok) {
+      content.innerHTML = '<span style="color:#e74c3c;">Valuation unavailable.</span>';
+      return;
+    }
+    const data = await res.json();
+    const currPrice = data.current_price;
+    const intValue = data.intrinsic_value;
+    const color = data.sentiment === "Undervalued" ? "#00b894" : "#d63031";
+
+    content.innerHTML = `
+      <div style="display:flex; justify-content:space-between;">
+        <span style="color:#b2bec3;">Current Price:</span>
+        <span style="font-weight:bold;">$${currPrice.toFixed(2)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between;">
+        <span style="color:#b2bec3;">Intrinsic Value (DCF):</span>
+        <span style="font-weight:bold; color:${color};">$${intValue.toFixed(2)}</span>
+      </div>
+      <div style="display:flex; justify-content:space-between;">
+        <span style="color:#b2bec3;">Safety Margin:</span>
+        <span style="font-weight:bold; color:${color};">${data.margin_of_safety.toFixed(2)}%</span>
+      </div>
+      <div style="text-align:right; margin-top:5px; font-weight:bold; color:${color};">
+        ${data.sentiment}
+      </div>
+    `;
+  } catch (e) {
+    content.innerHTML = '<span style="color:#e74c3c;">Error fetching valuation.</span>';
+  }
+}
+
+// Predefined sector mapping for quick peer suggestions
+const TICKER_SECTORS = {
+  "Tech": ["AAPL", "MSFT", "GOOGL", "AMZN", "META", "NVDA", "AMD", "NFLX"],
+  "Financial": ["PYPL", "HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS", "BAJFINANCE.NS", "KOTAKBANK.NS", "AXISBANK.NS", "LICI.NS"],
+  "IT Services": ["TCS.NS", "INFY.NS"],
+  "Consumer": ["ITC.NS", "HINDUNILVR.NS", "ASIANPAINT.NS"],
+  "Auto": ["TSLA", "TATAMOTORS.NS"],
+  "Industrial": ["LT.NS"],
+  "Telecom": ["BHARTIARTL.NS"],
+  "Energy": ["RELIANCE.NS"]
+};
+
+function suggestPeers() {
+  const input = document.getElementById("compare-symbols");
+  if (!input) return;
+
+  let val = input.value.trim().toUpperCase().replace(/,$/, '');
+  let baseSymbol = "";
+
+  if (val) {
+    // Take the first typed symbol if multiple exist
+    const symbols = val.split(",").map(s => s.trim()).filter(s => s.length > 0);
+    baseSymbol = symbols[0];
+  } else if (currentSymbol) {
+    // Fall back to the active page symbol
+    baseSymbol = currentSymbol.toUpperCase();
+  } else {
+    showPopup("Please type a base stock symbol first (e.g., AAPL).");
+    return;
+  }
+
+  // Find which sector the baseSymbol belongs to
+  let targetSector = "";
+  for (const [sector, stocks] of Object.entries(TICKER_SECTORS)) {
+    if (stocks.includes(baseSymbol)) {
+      targetSector = sector;
+      break;
+    }
+  }
+
+  if (!targetSector) {
+    showPopup(`No predefined peers found for ${baseSymbol}. Try a major Tech or Indian stock.`);
+    // Still set input to the base symbol just to be safe
+    input.value = baseSymbol;
+    return;
+  }
+
+  // Get other stocks in the same sector
+  let peers = TICKER_SECTORS[targetSector].filter(s => s !== baseSymbol);
+
+  // Shuffle peers to pick 2 random ones
+  peers = peers.sort(() => 0.5 - Math.random());
+  const selectedPeers = peers.slice(0, 2);
+
+  input.value = [baseSymbol, ...selectedPeers].join(", ");
+}
+
+async function compareStocks() {
+  const input = document.getElementById("compare-symbols");
+  const container = document.getElementById("compare-results");
+  const tableContainer = document.getElementById("compare-table-container");
+
+  if (!input || !container || !tableContainer) return;
+
+  const rawSymbols = input.value;
+  const symbols = rawSymbols.split(",").map(s => s.trim().toUpperCase()).filter(s => s.length > 0);
+
+  if (symbols.length < 2) {
+    showPopup("Please enter at least 2 symbols to compare.");
+    return;
+  }
+
+  container.style.display = "flex";
+  tableContainer.innerHTML = '<span class="loading-mini">Fetching comparison data...</span>';
+
+  try {
+    const res = await apiFetch("/market/compare", {
+      method: "POST",
+      body: JSON.stringify({ symbols })
+    });
+
+    if (!res || !res.ok) {
+      tableContainer.innerHTML = '<span style="color:#e74c3c;">Comparison failed.</span>';
+      return;
+    }
+
+    const data = await res.json();
+    const comparisons = data.comparison;
+
+    let html = '<table class="ds-table" style="width:100%; text-align:left;">';
+    html += '<thead><tr><th>Metric</th>';
+    comparisons.forEach(c => { html += `<th>${c.symbol}</th>`; });
+    html += '</tr></thead><tbody>';
+
+    const rows = [
+      { label: "Name", key: "name", format: (v, c) => v },
+      { label: "Market Cap", key: "market_cap", format: (v, c) => v ? `${getCurrencySymbol(c.symbol)}${(v / 1e9).toFixed(2)}B` : 'N/A' },
+      { label: "P/E Ratio", key: "pe_ratio", format: (v, c) => v !== "N/A" ? parseFloat(v).toFixed(2) : "N/A" },
+      { label: "Div Yield", key: "dividend_yield", format: (v, c) => v ? `${parseFloat(v).toFixed(2)}%` : "N/A" },
+      { label: "Beta", key: "beta", format: (v, c) => v !== "N/A" ? parseFloat(v).toFixed(2) : "N/A" },
+      {
+        label: "Current Price", key: "chart", format: (v, c) => {
+          if (!v || v.length === 0) return "N/A";
+          const currentPrice = v[v.length - 1].price;
+          const currSym = getCurrencySymbol(c.symbol);
+          return `<span style="font-weight: 600; color: #fff;">${currSym}${currentPrice.toFixed(2)}</span>`;
+        }
+      },
+      {
+        label: "1mo Return", key: "chart", format: (v, c) => {
+          if (!v || v.length === 0) return "N/A";
+          const ret = v[v.length - 1].pct_change;
+          const color = ret >= 0 ? "#00b894" : "#d63031";
+          const sign = ret >= 0 ? "+" : "";
+          return `<span style="color:${color}; font-weight: 500;">${sign}${ret}%</span>`;
+        }
+      }
+    ];
+
+    rows.forEach(r => {
+      html += `<tr><td style="color:#b2bec3;">${r.label}</td>`;
+      comparisons.forEach(c => {
+        html += `<td>${r.format(c[r.key], c)}</td>`;
+      });
+      html += '</tr>';
+    });
+
+    html += '</tbody></table>';
+    tableContainer.innerHTML = html;
+
+  } catch (e) {
+    tableContainer.innerHTML = '<span style="color:#e74c3c;">Error comparing stocks.</span>';
+  }
+}
+
+async function openRebalanceModal() {
+  const modal = document.getElementById("rebalance-modal");
+  const loading = document.getElementById("rebalance-loading");
+  const results = document.getElementById("rebalance-results");
+  if (!modal || !loading || !results) return;
+
+  modal.style.display = "flex";
+  loading.style.display = "flex";
+  results.style.display = "none";
+
+  try {
+    const res = await apiFetch("/portfolio/rebalance");
+    if (!res || !res.ok) throw new Error("Rebalance failed");
+
+    const data = await res.json();
+    loading.style.display = "none";
+    results.style.display = "flex";
+
+    if (!data.rebalance_targets || data.rebalance_targets.length === 0) {
+      results.innerHTML = `<p>${data.message || "Cannot calculate rebalance."}</p>`;
+      return;
+    }
+
+    let html = `<p style="color:#b2bec3; font-size:0.9rem;">Total Value: <span style="color:#fff; font-weight:bold;">$${data.total_portfolio_value.toFixed(2)}</span></p>`;
+    html += `<table class="ds-table" style="width:100%; text-align:left; font-size:0.85rem;">`;
+    html += `<thead><tr><th>Symbol</th><th>Current %</th><th>Target %</th><th>Action</th><th>Amount ($)</th></tr></thead><tbody>`;
+
+    data.rebalance_targets.forEach(t => {
+      let actionColor = t.action === "BUY" ? "#00b894" : (t.action === "SELL" ? "#d63031" : "#b2bec3");
+      html += `<tr>
+        <td>${t.symbol}</td>
+        <td>${t.current_weight_pct.toFixed(2)}%</td>
+        <td>${t.target_weight_pct.toFixed(2)}%</td>
+        <td style="color:${actionColor}; font-weight:bold;">${t.action}</td>
+        <td>$${t.trade_value.toFixed(2)}</td>
+      </tr>`;
+    });
+
+    html += `</tbody></table>`;
+    html += `<p style="color:#b2bec3; font-size:0.8rem; text-align:right; margin-top:5px;">Method: ${data.methodology}</p>`;
+    results.innerHTML = html;
+
+  } catch (e) {
+    loading.style.display = "none";
+    results.style.display = "flex";
+    results.innerHTML = `<p style="color:#e74c3c;">Error fetching optimal weights.</p>`;
+  }
+}
+
+async function runBacktest() {
+  const symbolInput = document.getElementById("trade-page-symbol"); // from trade.html Order Entry
+  const symbol = symbolInput ? symbolInput.value.trim().toUpperCase() : "AAPL";
+
+  if (!symbol) { showPopup("Please enter a symbol in the Order Entry first."); return; }
+
+  const shortW = document.getElementById("bt-short").value;
+  const longW = document.getElementById("bt-long").value;
+  const cap = document.getElementById("bt-cap").value;
+
+  const msg = document.getElementById("bt-msg");
+  const results = document.getElementById("bt-results");
+
+  msg.textContent = "Running backtest...";
+  msg.className = "message";
+  results.style.display = "none";
+
+  try {
+    const res = await apiFetch("/backtest", {
+      method: "POST",
+      body: JSON.stringify({ symbol, short_window: shortW, long_window: longW, initial_capital: cap })
+    });
+
+    if (!res || !res.ok) throw new Error("Backtest failed");
+
+    const data = await res.json();
+    msg.textContent = "";
+    results.style.display = "block";
+
+    const retEl = document.getElementById("bt-ret");
+    const valEl = document.getElementById("bt-val");
+    const tableBody = document.getElementById("bt-table");
+
+    const ret = data.total_return_pct;
+    retEl.textContent = ret.toFixed(2) + "%";
+    retEl.style.color = ret >= 0 ? "#10b981" : "#ef4444";
+
+    valEl.textContent = "$" + data.final_value.toFixed(2);
+
+    let html = "";
+    data.history.slice(-50).reverse().forEach(row => { // Show last 50 days (latest first)
+      let sigText = row.signal === 1.0 ? "BUY" : (row.signal === -1.0 ? "SELL" : "HOLD");
+      let sigColor = row.signal === 1.0 ? "#10b981" : (row.signal === -1.0 ? "#ef4444" : "#64748b");
+      html += `<tr>
+        <td>${row.date}</td>
+        <td style="color:${sigColor}; font-weight:bold;">${sigText}</td>
+        <td>$${row.price.toFixed(2)}</td>
+        <td>$${row.portfolio_value.toFixed(2)}</td>
+      </tr>`;
+    });
+    tableBody.innerHTML = html;
+
+  } catch (e) {
+    msg.textContent = e.message || "Error running backtest.";
+    msg.className = "message error";
+  }
+}

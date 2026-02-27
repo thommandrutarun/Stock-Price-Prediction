@@ -5,13 +5,15 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stock Price Prediction System – Home</title>
-  <link rel="stylesheet" href="style.css" />
+  <link rel="stylesheet" href="style.css?v=5.5" />
+  <!-- Favicon link -->
+  <link rel="icon" type="image/png" href="assets/favicon.png" />
 </head>
 
 <body class="home-body">
 
   <!-- BACKGROUND VIDEO -->
-  <video class="bg-video" autoplay muted loop playsinline>
+  <video class="bg-video" autoplay muted loop playsinline preload="auto">
     <source src="assets/stock_price_prediction_system_for_a_web (1).mp4" type="video/mp4" />
   </video>
   <!-- NAVBAR -->
@@ -22,6 +24,7 @@
         <span class="ds-logo-text">Stock Price Prediction System</span>
       </a>
       <div class="ds-search-wrapper">
+        <span class="ds-search-icon">🔍</span>
         <input type="text" id="global-search" class="ds-search-input" placeholder="Search stocks..." />
       </div>
     </div>
@@ -42,6 +45,8 @@
         <a href="dashboard.html" id="nav-dashboard-link" class="ds-nav-link">Dashboard</a>
         <a href="trade.html" id="nav-trade-link" class="ds-nav-link">Trade</a>
         <a href="portfolio.html" id="nav-portfolio-link" class="ds-nav-link">Portfolio</a>
+        <button onclick="onboarding.start()" class="ds-btn ds-btn-outline"
+          style="border-color:var(--primary); color:var(--primary);">Tour</button>
         <button id="logout-btn-nav" class="ds-btn ds-btn-outline">Log out</button>
       </div>
     </div>
@@ -72,50 +77,71 @@
 
   <!-- TICKER ALERTS -->
   <div class="ticker-wrap">
-    <div class="ticker-heading">MARKET UPDATES</div>
-    <marquee class="ticker" id="ticker-content" scrollamount="6">
+    <div class="ticker-heading"><span class="live-dot"></span> MARKET UPDATES</div>
+    <div class="ticker-content-wrapper" id="ticker-content">
       <!-- Content populated by JS -->
-    </marquee>
+    </div>
   </div>
 
   <main class="ds-main">
-    <section class="ds-hero">
-      <h1 class="ds-hero-title">Stock Analysis - Screening Tool</h1>
-      <p class="ds-hero-subtitle">
-        India’s leading AI-powered research platform. Screen companies, analyze financials,
-        and leverage institutional-grade insights to find your next big investment.
-      </p>
-      <div id="hero-guest-btns" class="ds-cta-buttons" style="margin-top:18px;">
-        <a href="register.html" class="ds-btn ds-btn-primary">Create free account</a>
-        <a href="login.html" class="ds-btn ds-btn-outline">Sign in</a>
-      </div>
-      <div id="hero-user-btns" class="ds-cta-buttons" style="margin-top:18px; display:none;">
-        <a href="dashboard.html" class="ds-btn ds-btn-primary">Go to Dashboard</a>
-      </div>
-    </section>
+    <div class="home-layout-grid">
+      <!-- LEFT MAIN CONTENT -->
+      <div class="home-main-content">
+        <section class="ds-hero">
+          <h1 class="ds-hero-title">Stock Analysis - Screening Tool</h1>
+          <p class="ds-hero-subtitle">
+            India’s leading AI-powered research platform. Screen companies, analyze financials,
+            and leverage institutional-grade insights to find your next big investment.
+          </p>
+          <div id="hero-guest-btns" class="ds-cta-buttons" style="margin-top:18px;">
+            <a href="register.html" class="ds-btn ds-btn-primary">Create free account</a>
+            <a href="login.html" class="ds-btn ds-btn-outline">Sign in</a>
+          </div>
+          <div id="hero-user-btns" class="ds-cta-buttons" style="margin-top:18px; display:none;">
+            <a href="dashboard.html" class="ds-btn ds-btn-primary">Go to Dashboard</a>
+          </div>
+        </section>
 
-    <section class="ds-features">
-      <article class="ds-feature-card">
-        <div class="ds-feature-icon">🧮</div>
-        <h3>Stock Screener</h3>
-        <p>Filter stocks based on your criteria and spot the best ideas.</p>
-      </article>
-      <article class="ds-feature-card">
-        <div class="ds-feature-icon">👀</div>
-        <h3>Watchlist</h3>
-        <p>Track what AI says about your favourite stocks.</p>
-      </article>
-      <article class="ds-feature-card">
-        <div class="ds-feature-icon">📊</div>
-        <h3>Portfolio Tracker</h3>
-        <p>Monitor risk-adjusted returns across your holdings.</p>
-      </article>
-      <article class="ds-feature-card">
-        <div class="ds-feature-icon">🤖</div>
-        <h3>Top AI Suggestions</h3>
-        <p>Discover AI-curated stock ideas from DeepStock.</p>
-      </article>
-    </section>
+        <section class="ds-features">
+          <article class="ds-feature-card">
+            <div class="ds-feature-icon">🧮</div>
+            <h3>Stock Screener</h3>
+            <p>Filter stocks based on your criteria and spot the best ideas.</p>
+          </article>
+          <article class="ds-feature-card">
+            <div class="ds-feature-icon">👀</div>
+            <h3>Watchlist</h3>
+            <p>Track what AI says about your favourite stocks.</p>
+          </article>
+          <article class="ds-feature-card">
+            <div class="ds-feature-icon">📊</div>
+            <h3>Portfolio Tracker</h3>
+            <p>Monitor risk-adjusted returns across your holdings.</p>
+          </article>
+          <article class="ds-feature-card">
+            <div class="ds-feature-icon">🤖</div>
+            <h3>Top AI Suggestions</h3>
+            <p>Discover AI-curated stock ideas from DeepStock using <span data-glossary="LSTM">LSTM</span> models.</p>
+          </article>
+        </section>
+      </div>
+
+      <!-- RIGHT SIDEBAR -->
+      <aside class="home-sidebar">
+        <!-- MORNING BRIEF SECTION -->
+        <section id="morning-brief" class="dashboard-panel morning-brief-panel"
+          style="display:none; border-left: 4px solid var(--primary);">
+          <div class="brief-header">
+            <span class="brief-title">☀️ Good Morning, <br /><span id="brief-user-name"
+                style="color:var(--primary);"></span>!</span>
+            <span class="brief-date" id="brief-date"></span>
+          </div>
+          <div class="brief-content" id="brief-body">
+            <!-- Injected via script.js -->
+          </div>
+        </section>
+      </aside>
+    </div>
 
     <section class="ds-cta">
       <h2>Ready to start?</h2>
@@ -188,7 +214,7 @@
     </div>
   </footer>
 
-  <script src="script.js" defer></script>
+  <script src="script.js?v=5.1" defer></script>
 </body>
 
 </html>

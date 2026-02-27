@@ -32,11 +32,12 @@ load_dotenv()  # Load .env file
 
 app = Flask(__name__)
 
+# Configure CORS - explicitly allow null origin for file:// protocol support
 CORS(
     app,
     resources={
         r"/api/*": {
-            "origins": ["http://127.0.0.1:5500", "http://localhost:5500"],
+            "origins": ["*", "null"],
             "supports_credentials": True,
         }
     },
@@ -651,6 +652,70 @@ def stock_quote(symbol):
         return jsonify({"message": "Error fetching quote", "error": str(e)}), 500
 
 
+# -------- NEWS & SENTIMENT --------
+
+@app.route("/api/stocks/<symbol>/news")
+@jwt_required()
+def stock_news(symbol):
+    try:
+        ticker = yf.Ticker(symbol)
+        news = ticker.news
+        # Sanitize news data for JSON
+        safe_news = []
+        for n in news:
+            safe_news.append({
+                "uuid": n.get("uuid"),
+                "title": n.get("title"),
+                "publisher": n.get("publisher"),
+                "link": n.get("link"),
+                "providerPublishTime": n.get("providerPublishTime"),
+                "type": n.get("type")
+            })
+        return jsonify({"news": safe_news}), 200
+    except Exception as e:
+        print(f"Error fetching news for {symbol}: {e}")
+        return jsonify({"message": "Error fetching news", "error": str(e)}), 500
+
+
+@app.route("/api/stocks/<symbol>/sentiment")
+@jwt_required()
+def stock_sentiment(symbol):
+    try:
+        ticker = yf.Ticker(symbol)
+        news = ticker.news
+        
+        bullish_words = ['up', 'rise', 'gain', 'growth', 'positive', 'buy', 'bull', 'surge', 'high', 'profit', 'beat']
+        bearish_words = ['down', 'fall', 'loss', 'decline', 'negative', 'sell', 'bear', 'drop', 'low', 'miss', 'debt']
+        
+        score = 0
+        count = 0
+        for item in news:
+            title = item.get('title', '').lower()
+            count += 1
+            for word in bullish_words:
+                if word in title: score += 1
+            for word in bearish_words:
+                if word in title: score -= 1
+        
+        sentiment = "Neutral"
+        if score > 1: sentiment = "Bullish"
+        elif score < -1: sentiment = "Bearish"
+        
+        # Simple confidence calculation
+        confidence = min(abs(score) * 15, 95) if count > 0 else 0
+        
+        return jsonify({
+            "symbol": symbol,
+            "sentiment": sentiment,
+            "score": score,
+            "confidence": f"{confidence}%",
+            "articles_analyzed": count
+        }), 200
+    except Exception as e:
+        print(f"Error analyzing sentiment for {symbol}: {e}")
+        return jsonify({"message": "Error analyzing sentiment", "error": str(e)}), 500
+
+
 # -------- AI PREDICTIONS (LSTM) --------
 
 @app.route("/api/stocks/<symbol>/predict")
@@ -743,8 +808,18 @@ def predict(symbol):
             "date": date_str,
             "predicted_close": price
         })
+        
+    # AI Confidence Score based on recent volatility
+    import numpy as np
+    recent_closes = closes[-30:] if len(closes) >= 30 else closes
+    mean_price = np.mean(recent_closes)
+    std_price = np.std(recent_closes)
+    cov = std_price / mean_price if mean_price > 0 else 0
+    # Map cov (e.g. 0.01 - 0.10) to confidence (95% - 50%)
+    ai_confidence_score = max(40.0, min(95.0, 100.0 - (cov * 500)))
+    ai_confidence_score = round(ai_confidence_score, 1)
 
-    return jsonify({"predictions": predictions}), 200
+    return jsonify({"predictions": predictions, "ai_confidence_score": ai_confidence_score}), 200
 
 
 # -------- REPORTS SUMMARY --------
@@ -764,9 +839,6 @@ def reports_summary():
         "popular_symbols": ["AAPL", "TSLA", "MSFT", "GOOGL"],
     }
     return jsonify(data)
-
-
-# -------- USER PORTFOLIO REPORT --------
 
 # -------- USER PORTFOLIO REPORT --------
 
@@ -919,8 +991,20 @@ def user_portfolio():
         (user_id,),
     )
     rows = cur.fetchall()
-    total_value = sum(r["current_value"] for r in rows) if rows else 0
-    total_invested = sum(r["quantity"] * r["avg_price"] for r in rows) if rows else 0
+    
+    # Cast decimals to float for JSON serialization
+    safe_rows = []
+    for r in rows:
+        r["avg_price"] = float(r["avg_price"] or 0)
+        r["latest_price"] = float(r["latest_price"] or 0)
+        r["current_value"] = float(r["current_value"] or 0)
+        r["profit_loss"] = float(r["profit_loss"] or 0)
+        r["change_abs_unit"] = float(r["change_abs_unit"] or 0)
+        r["change_pct"] = float(r["change_pct"] or 0)
+        safe_rows.append(r)
+
+    total_value = sum(r["current_value"] for r in safe_rows) if safe_rows else 0
+    total_invested = sum(r["quantity"] * r["avg_price"] for r in safe_rows) if safe_rows else 0
     
     # Fetch user wallet
     cur.execute("SELECT wallet_balance FROM users WHERE id = %s", (user_id,))
@@ -935,7 +1019,7 @@ def user_portfolio():
             "total_value": float(total_value),
             "total_invested": float(total_invested),
             "wallet_balance": wallet_balance,
-            "positions": rows,
+            "positions": safe_rows,
         }
     )
 
@@ -1151,11 +1235,13 @@ def get_user_transactions():
         
         txs = cur.fetchall()
         
-        # Format timestamp
+        # Format timestamp and cast numbers
         safe_txs = []
         for t in txs:
             if isinstance(t.get("timestamp"), (dt.date, dt.datetime)):
                 t["timestamp"] = t["timestamp"].strftime("%Y-%m-%d %H:%M:%S")
+            t["price"] = float(t.get("price") or 0)
+            t["total_amount"] = float(t.get("total_amount") or 0)
             safe_txs.append(t)
             
         return jsonify({"transactions": safe_txs}), 200
@@ -1163,6 +1249,103 @@ def get_user_transactions():
     except Exception as e:
         print(f"Error fetching transactions: {e}")
         return jsonify({"transactions": [], "message": "Failed to load transactions"}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+
+@app.route("/api/reports/morning-brief", methods=["GET"])
+@jwt_required()
+def morning_brief():
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+
+    try:
+        # 1. Fetch User Name
+        cur.execute("SELECT name FROM users WHERE id = %s", (user_id,))
+        user = cur.fetchone()
+        user_name = user["name"] if user else "Trader"
+
+        # 2. Fetch Portfolio Summary
+        # Note: user_portfolio logic already handles price updates, 
+        # but for a quick brief, we can just read the latest stored values.
+        cur.execute(
+            """
+            SELECT 
+                symbol, quantity, avg_price, latest_price,
+                (latest_price - avg_price) * quantity AS pl
+            FROM user_stocks 
+            WHERE user_id = %s
+            """, 
+            (user_id,)
+        )
+        stocks = cur.fetchall()
+
+        total_pl = 0.0
+        top_performer = {"symbol": "N/A", "pl": -float('inf')}
+        worst_performer = {"symbol": "N/A", "pl": float('inf')}
+
+        if stocks:
+            for s in stocks:
+                pl = float(s["pl"] or 0)
+                total_pl += pl
+                if pl > top_performer["pl"]:
+                    top_performer = {"symbol": s["symbol"], "pl": pl}
+                if pl < worst_performer["pl"]:
+                    worst_performer = {"symbol": s["symbol"], "pl": pl}
+            
+            # Reset if no meaningful data
+            if top_performer["symbol"] == "N/A": top_performer = None
+            if worst_performer["symbol"] == "N/A": worst_performer = None
+        else:
+            top_performer = None
+            worst_performer = None
+
+        # 3. Market Sentiment (General)
+        # Using SENSEX as a proxy for India market
+        market_trend = "Neutral"
+        try:
+            mkt = yf.Ticker("^BSESN")
+            mkt_hist = mkt.history(period="1d")
+            if not mkt_hist.empty:
+                # Simple logic: positive change today
+                open_p = mkt_hist["Open"].iloc[0]
+                close_p = mkt_hist["Close"].iloc[0]
+                pct = ((close_p - open_p) / open_p) * 100
+                if pct > 0.3: market_trend = "Bullish"
+                elif pct < -0.3: market_trend = "Bearish"
+        except: pass
+
+        # 4. Top Market News
+        market_news = []
+        try:
+            mkt_news = yf.Ticker("^NSEI").news[:3] # Get top 3 news
+            for n in mkt_news:
+                content = n.get("content", n) # Handle both old and new yfinance formats
+                market_news.append({
+                    "title": content.get("title", "No Title"),
+                    "publisher": content.get("provider", {}).get("displayName", "Yahoo Finance"),
+                    "link": content.get("clickThroughUrl", {}).get("url") or content.get("canonicalUrl", {}).get("url") or "#"
+                })
+        except: pass
+
+        brief = {
+            "user_name": user_name,
+            "portfolio_status": "Up" if total_pl >= 0 else "Down",
+            "total_pnl": round(total_pl, 2),
+            "top_performer": top_performer,
+            "worst_performer": worst_performer,
+            "market_trend": market_trend,
+            "market_news": market_news,
+            "date": dt.date.today().strftime("%B %d, %Y")
+        }
+
+        return jsonify(brief), 200
+
+    except Exception as e:
+        print(f"Morning Brief Error: {e}")
+        return jsonify({"message": "Failed to generate brief"}), 500
     finally:
         cur.close()
         conn.close()
@@ -1224,6 +1407,217 @@ def get_system_stats():
     except Exception as e:
         print(f"Error fetching system stats: {e}")
         return jsonify({"error": "Failed to fetch stats"}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+# -------- MARKET ANALYTICS (PHASE 3) --------
+
+@app.route("/api/market/gainers-losers", methods=["GET"])
+def market_gainers_losers():
+    tickers = ["AAPL", "MSFT", "GOOGL", "AMZN", "TSLA", "META", "NVDA", "RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ITC.NS"]
+    try:
+        data = yf.download(tickers, period="5d", progress=False)
+        results = []
+        is_multi = isinstance(data.columns, pd.MultiIndex)
+        
+        for sym in tickers:
+            try:
+                if is_multi:
+                    if "Close" in data.columns.get_level_values(0):
+                        cols = data["Close"]
+                    else:
+                        cols = data.xs("Close", level=1, axis=1)
+                    if sym in cols:
+                        closes = cols[sym]
+                    else:
+                        continue
+                else:
+                    closes = data["Close"]
+
+                closes = closes.dropna()
+                if len(closes) >= 2:
+                    current = float(closes.iloc[-1])
+                    prev = float(closes.iloc[-2])
+                    if prev > 0:
+                        pct = ((current - prev)/prev) * 100
+                        results.append({"symbol": sym, "price": current, "change_pct": pct})
+            except Exception as e:
+                pass
+                
+        results.sort(key=lambda x: x["change_pct"], reverse=True)
+        top_gainers = results[:5]
+        top_losers = results[-5:]
+        top_losers.sort(key=lambda x: x["change_pct"])
+        
+        return jsonify({"gainers": top_gainers, "losers": top_losers}), 200
+
+    except Exception as e:
+        print(f"Error fetching gainers/losers: {e}")
+        return jsonify({"message": "Failed to fetch market data", "error": str(e)}), 500
+
+
+@app.route("/api/market/unusual-volume", methods=["GET"])
+def unusual_volume():
+    tickers = ["AAPL", "MSFT", "GOOGL", "AMZN", "TSLA", "META", "NVDA", "RELIANCE.NS", "TCS.NS", "INFY.NS", "HDFCBANK.NS", "ITC.NS"]
+    try:
+        data = yf.download(tickers, period="1mo", progress=False)
+        results = []
+        is_multi = isinstance(data.columns, pd.MultiIndex)
+        for sym in tickers:
+            try:
+                if is_multi:
+                    if "Volume" in data.columns.get_level_values(0):
+                        cols = data["Volume"]
+                    else:
+                        cols = data.xs("Volume", level=1, axis=1)
+                    if sym in cols:
+                        vols = cols[sym]
+                    else:
+                        continue
+                else:
+                    vols = data["Volume"]
+                
+                vols = vols.dropna()
+                if len(vols) > 5:
+                    avg_vol = vols.iloc[:-1].mean()
+                    today_vol = vols.iloc[-1]
+                    if avg_vol > 0 and today_vol > (avg_vol * 1.5):
+                        results.append({
+                            "symbol": sym,
+                            "today_volume": int(today_vol),
+                            "avg_volume": int(avg_vol),
+                            "ratio": round(today_vol / avg_vol, 2)
+                        })
+            except:
+                pass
+        
+        results.sort(key=lambda x: x["ratio"], reverse=True)
+        return jsonify({"alerts": results}), 200
+    except Exception as e:
+        print(f"Error fetching unusual volume: {e}")
+        return jsonify({"message": "Failed to fetch volume data"}), 500
+
+
+@app.route("/api/market/sector-heatmap", methods=["GET"])
+def sector_heatmap():
+    sectors = {
+        "Technology": ["AAPL", "MSFT", "GOOGL", "NVDA", "TCS.NS", "INFY.NS"],
+        "Consumer": ["AMZN", "TSLA", "ITC.NS", "TITAN.NS"],
+        "Financial": ["JPM", "V", "HDFCBANK.NS", "ICICIBANK.NS", "SBIN.NS"],
+        "Energy": ["XOM", "CVX", "RELIANCE.NS", "ONGC.NS", "COALINDIA.NS"]
+    }
+    all_tickers = []
+    for s in sectors.values(): all_tickers.extend(s)
+    
+    try:
+        data = yf.download(all_tickers, period="5d", progress=False)
+        is_multi = isinstance(data.columns, pd.MultiIndex)
+        
+        results = []
+        for sector_name, syms in sectors.items():
+            sector_pcts = []
+            for sym in syms:
+                try:
+                    if is_multi:
+                        if "Close" in data.columns.get_level_values(0):
+                            cols = data["Close"]
+                        else:
+                            cols = data.xs("Close", level=1, axis=1)
+                        if sym in cols:
+                            closes = cols[sym]
+                        else:
+                            continue
+                    else:
+                        continue
+                    
+                    closes = closes.dropna()
+                    if len(closes) >= 2:
+                        current = float(closes.iloc[-1])
+                        prev = float(closes.iloc[-2])
+                        if prev > 0:
+                            sector_pcts.append((current - prev) / prev * 100)
+                except:
+                    pass
+            
+            avg_pct = sum(sector_pcts) / len(sector_pcts) if sector_pcts else 0
+            results.append({
+                "sector": sector_name,
+                "performance": round(avg_pct, 2)
+            })
+            
+        return jsonify({"heatmap": results}), 200
+    except Exception as e:
+        print(f"Error fetching sector heatmap: {e}")
+        return jsonify({"message": "Failed to fetch sector data"}), 500
+
+
+# -------- PORTFOLIO ANALYTICS (PHASE 3) --------
+
+@app.route("/api/portfolio/analytics", methods=["GET"])
+@jwt_required()
+def portfolio_analytics():
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    try:
+        cur.execute("""
+            SELECT symbol, quantity, avg_price, latest_price 
+            FROM user_stocks 
+            WHERE user_id = %s
+        """, (user_id,))
+        stocks = cur.fetchall()
+        
+        total_invested = 0.0
+        total_current_value = 0.0
+        details = []
+        
+        for s in stocks:
+            inv = float(s["quantity"] * float(s["avg_price"]))
+            cur_val = float(s["quantity"] * float(s["latest_price"]))
+            total_invested += inv
+            total_current_value += cur_val
+            
+            details.append({
+                "symbol": s["symbol"],
+                "invested": inv,
+                "current_val": cur_val,
+                "pl": cur_val - inv
+            })
+            
+        allocation = []
+        for d in details:
+            if total_current_value > 0:
+                pct = (d["current_val"] / total_current_value) * 100
+                allocation.append({
+                    "symbol": d["symbol"],
+                    "value": round(d["current_val"], 2),
+                    "percentage": round(pct, 2)
+                })
+                
+        if details:
+            best = max(details, key=lambda x: x["pl"])
+            worst = min(details, key=lambda x: x["pl"])
+        else:
+            best = None
+            worst = None
+            
+        diversity_score = min(len(details) * 20, 100) if details else 0
+        
+        return jsonify({
+            "total_invested": round(total_invested, 2),
+            "total_current_value": round(total_current_value, 2),
+            "total_pl": round(total_current_value - total_invested, 2),
+            "allocation": sorted(allocation, key=lambda x: x["percentage"], reverse=True),
+            "best_performer": best,
+            "worst_performer": worst,
+            "diversity_score": diversity_score
+        }), 200
+        
+    except Exception as e:
+        print(f"Error portfolio analytics: {e}")
+        return jsonify({"message": "Failed to load analytics"}), 500
     finally:
         cur.close()
         conn.close()
@@ -1340,6 +1734,263 @@ def get_market_ticker():
         print(f"Ticker data error: {e}")
         return jsonify([]), 200
 
+
+# -------- STRATEGY & FINANCIAL MODELING (PHASE 4) --------
+
+@app.route("/api/backtest", methods=["POST"])
+@jwt_required()
+def backtest_strategy():
+    data = request.get_json() or {}
+    symbol = data.get("symbol", "AAPL")
+    short_window = int(data.get("short_window", 20))
+    long_window = int(data.get("long_window", 50))
+    initial_capital = float(data.get("initial_capital", 10000.0))
+    
+    try:
+        import numpy as np
+        df = get_history(symbol, "1y")
+        if df.empty:
+            return jsonify({"message": "No data found for backtest"}), 404
+            
+        df['short_mavg'] = df['close'].rolling(window=short_window, min_periods=1).mean()
+        df['long_mavg'] = df['close'].rolling(window=long_window, min_periods=1).mean()
+        
+        # Signal generation
+        df['signal'] = 0.0
+        # numpy where isn't ideal here for slices, let's use pandas directly
+        df['signal'] = np.where(df['short_mavg'] > df['long_mavg'], 1.0, 0.0)
+        # Apply only after long_window
+        df.loc[:df.index[min(long_window, len(df)-1)], 'signal'] = 0.0
+        
+        df['positions'] = df['signal'].diff()
+        
+        # Portfolio calculation
+        capital = initial_capital
+        shares = 0
+        portfolio_history = []
+        
+        for idx, row in df.iterrows():
+            price = float(row['close'])
+            pos_change = row.get('positions', 0.0)
+            if pd.isna(pos_change): pos_change = 0.0
+            
+            if pos_change == 1.0 and capital >= price:  # Buy signal
+                shares_bought = capital // price
+                capital -= shares_bought * price
+                shares += shares_bought
+            elif pos_change == -1.0 and shares > 0:  # Sell signal
+                capital += shares * price
+                shares = 0
+                
+            total_value = capital + (shares * price)
+            
+            # format date string safely
+            date_val = row['date']
+            if isinstance(date_val, (dt.date, dt.datetime)):
+                date_str = date_val.strftime("%Y-%m-%d")
+            else:
+                date_str = str(date_val)[:10]
+                
+            portfolio_history.append({
+                "date": date_str,
+                "price": price,
+                "portfolio_value": round(total_value, 2),
+                "signal": pos_change
+            })
+            
+        final_value = portfolio_history[-1]["portfolio_value"] if portfolio_history else initial_capital
+        total_return_pct = ((final_value - initial_capital) / initial_capital) * 100 if initial_capital > 0 else 0
+        
+        return jsonify({
+            "symbol": symbol,
+            "initial_capital": initial_capital,
+            "final_value": round(final_value, 2),
+            "total_return_pct": round(total_return_pct, 2),
+            "history": portfolio_history,
+            "windows": {"short": short_window, "long": long_window}
+        }), 200
+
+    except Exception as e:
+        print(f"Backtest Error: {e}")
+        return jsonify({"message": "Backtest failed", "error": str(e)}), 500
+
+@app.route("/api/valuation/<symbol>", methods=["GET"])
+@jwt_required()
+def get_valuation(symbol):
+    try:
+        ticker = yf.Ticker(symbol)
+        info = ticker.info
+        
+        current_price = info.get("currentPrice") or info.get("regularMarketPrice")
+        eps = info.get("trailingEps")
+        pe_ratio = info.get("trailingPE")
+        growth_rate = info.get("revenueGrowth", 0.05)
+        
+        if not current_price or not eps:
+            return jsonify({"message": "Insufficient fundamental data for DCF valuation."}), 400
+            
+        g = growth_rate * 100 if growth_rate else 5.0
+        g = max(2.0, g) # minimum 2% assumption
+        
+        # Simplified Graham Formula: V = EPS * (8.5 + 2g) * 4.4 / Y 
+        intrinsic_value = eps * (8.5 + 2 * g)
+        intrinsic_value = max(0, intrinsic_value)
+        
+        margin_of_safety = ((intrinsic_value - current_price) / intrinsic_value) * 100 if intrinsic_value > 0 else 0
+        sentiment = "Undervalued" if current_price < intrinsic_value else "Overvalued"
+        
+        return jsonify({
+            "symbol": symbol,
+            "current_price": current_price,
+            "intrinsic_value": round(intrinsic_value, 2),
+            "margin_of_safety": round(margin_of_safety, 2),
+            "sentiment": sentiment,
+            "eps": eps,
+            "pe_ratio": pe_ratio,
+            "growth_rate_pct": round(g, 2)
+        }), 200
+        
+    except Exception as e:
+        print(f"Valuation Error: {e}")
+        return jsonify({"message": "Valuation computation failed", "error": str(e)}), 500
+
+@app.route("/api/portfolio/rebalance", methods=["GET"])
+@jwt_required()
+def portfolio_rebalance():
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    try:
+        cur.execute("SELECT symbol, quantity, latest_price FROM user_stocks WHERE user_id = %s", (user_id,))
+        stocks = cur.fetchall()
+        
+        if len(stocks) < 2:
+            return jsonify({"message": "Need at least 2 stocks in portfolio to calculate optimal rebalancing.", "rebalance_targets": []}), 200
+            
+        symbols = [s["symbol"] for s in stocks]
+        current_allocations = {}
+        total_value = sum(float(s["quantity"]) * float(s["latest_price"]) for s in stocks)
+        
+        for s in stocks:
+            val = float(s["quantity"]) * float(s["latest_price"])
+            current_allocations[s["symbol"]] = val / total_value if total_value > 0 else 0
+            
+        data = yf.download(symbols, period="3mo", progress=False)
+        is_multi = isinstance(data.columns, pd.MultiIndex)
+        
+        prices_df = pd.DataFrame()
+        for sym in symbols:
+            try:
+                if is_multi:
+                    if "Close" in data.columns.get_level_values(0):
+                        prices_df[sym] = data.xs("Close", level=0, axis=1)[sym]
+                    else:
+                        prices_df[sym] = data.xs("Close", level=1, axis=1)[sym]
+                else:
+                    if len(symbols) == 1:
+                        prices_df[sym] = data["Close"]
+            except:
+                pass
+                
+        prices_df = prices_df.dropna()
+        if prices_df.empty or len(prices_df.columns) < 2:
+            return jsonify({"message": "Not enough historical data to compute MPT.", "rebalance_targets": []}), 400
+            
+        returns = prices_df.pct_change().dropna()
+        vols = returns.std()
+        inv_vols = 1.0 / vols
+        target_weights = inv_vols / inv_vols.sum()
+        
+        rebalance_targets = []
+        for sym in prices_df.columns:
+            current_w = current_allocations.get(sym, 0)
+            target_w = target_weights[sym]
+            diff = target_w - current_w
+            action = "BUY" if diff > 0.01 else "SELL" if diff < -0.01 else "HOLD"
+            trade_value = abs(diff) * total_value
+            
+            rebalance_targets.append({
+                "symbol": sym,
+                "current_weight_pct": round(current_w * 100, 2),
+                "target_weight_pct": round(target_w * 100, 2),
+                "action": action,
+                "trade_value": round(trade_value, 2)
+            })
+            
+        return jsonify({
+            "total_portfolio_value": round(total_value, 2),
+            "rebalance_targets": rebalance_targets,
+            "methodology": "Inverse Volatility (Risk Parity)"
+        }), 200
+
+    except Exception as e:
+        print(f"Rebalance Error: {e}")
+        return jsonify({"message": "Rebalancing failed", "error": str(e)}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+@app.route("/api/market/compare", methods=["POST"])
+@jwt_required()
+def compare_stocks():
+    data = request.get_json() or {}
+    symbols = data.get("symbols", [])
+    if len(symbols) < 2:
+        return jsonify({"message": "Please provide at least 2 symbols to compare."}), 400
+        
+    try:
+        comparison_data = []
+        hist = yf.download(symbols, period="1mo", progress=False)
+        is_multi = isinstance(hist.columns, pd.MultiIndex)
+        
+        for sym in symbols:
+            ticker = yf.Ticker(sym)
+            info = ticker.info
+            
+            chart_data = []
+            try:
+                if is_multi:
+                    if "Close" in hist.columns.get_level_values(0):
+                        cols = hist["Close"]
+                    else:
+                        cols = hist.xs("Close", level=1, axis=1)
+                    if sym in cols:
+                        prices = cols[sym].dropna()
+                else:
+                    prices = hist["Close"].dropna()
+                    
+                if not prices.empty:
+                    base_price = float(prices.iloc[0])
+                    for date, price in prices.items():
+                        pct_change = ((float(price) - base_price) / base_price) * 100
+                        
+                        date_str = date.strftime("%Y-%m-%d") if isinstance(date, (dt.date, dt.datetime)) else str(date)[:10]
+                        chart_data.append({
+                            "date": date_str,
+                            "pct_change": round(pct_change, 2),
+                            "price": round(float(price), 2)
+                        })
+            except Exception as e:
+                print(f"Error processing chart for {sym}: {e}")
+                pass
+                
+            comparison_data.append({
+                "symbol": sym,
+                "name": info.get("shortName", sym),
+                "market_cap": info.get("marketCap", 0),
+                "pe_ratio": info.get("trailingPE", "N/A"),
+                "dividend_yield": info.get("dividendYield", 0) * 100 if info.get("dividendYield") else 0,
+                "beta": info.get("beta", "N/A"),
+                "revenue_growth": info.get("revenueGrowth", "N/A"),
+                "chart": chart_data
+            })
+            
+        return jsonify({"comparison": comparison_data}), 200
+        
+    except Exception as e:
+        print(f"Comparison Error: {e}")
+        return jsonify({"message": "Comparison failed", "error": str(e)}), 500
 
 if __name__ == "__main__":
     # In production, debug should be False. 

@@ -6,6 +6,8 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Stock Price Prediction System – Trade</title>
     <link rel="stylesheet" href="style.css" />
+    <!-- Favicon link -->
+    <link rel="icon" type="image/png" href="assets/favicon.png" />
 
 
     <script src="https://cdn.jsdelivr.net/npm/apexcharts"></script>
@@ -115,6 +117,8 @@
                                     <button class="tab-btn active" onclick="switchTradeTab('positions')">My
                                         Positions</button>
                                     <button class="tab-btn" onclick="switchTradeTab('history')">Order History</button>
+                                    <button class="tab-btn" onclick="switchTradeTab('backtest')">Backtest (<span
+                                            style="color:#ffeaa7">Ai</span>)</button>
                                 </div>
 
                                 <div id="tab-content-positions" class="tab-content active">
@@ -137,7 +141,7 @@
                                     </div>
                                 </div>
 
-                                <div id="tab-content-history" class="tab-content">
+                                <div id="tab-content-history" class="tab-content" style="display:none;">
                                     <div class="table-responsive">
                                         <table class="ds-table">
                                             <thead>
@@ -156,6 +160,60 @@
                                         </table>
                                     </div>
                                 </div>
+
+                                <div id="tab-content-backtest" class="tab-content" style="display:none;">
+                                    <div style="padding: 1rem; background: rgba(255,255,255,0.02); border-radius: 8px;">
+                                        <h4 style="margin-top:0; color:#b2bec3;">Moving Average Crossover Strategy</h4>
+                                        <div
+                                            style="display:flex; gap:10px; flex-wrap:wrap; align-items:flex-end; margin-top:10px;">
+                                            <div class="form-group" style="margin:0;">
+                                                <label>Short MA</label>
+                                                <input type="number" id="bt-short" value="20" style="width:70px;"
+                                                    class="order-input"
+                                                    style="padding:0.5rem; background:#1e293b; color:#fff; border:1px solid #334155;">
+                                            </div>
+                                            <div class="form-group" style="margin:0;">
+                                                <label>Long MA</label>
+                                                <input type="number" id="bt-long" value="50" style="width:70px;"
+                                                    class="order-input"
+                                                    style="padding:0.5rem; background:#1e293b; color:#fff; border:1px solid #334155;">
+                                            </div>
+                                            <div class="form-group" style="margin:0;">
+                                                <label>Capital ($)</label>
+                                                <input type="number" id="bt-cap" value="10000" style="width:100px;"
+                                                    class="order-input"
+                                                    style="padding:0.5rem; background:#1e293b; color:#fff; border:1px solid #334155;">
+                                            </div>
+                                            <button class="ds-btn ds-btn-primary" onclick="runBacktest()">Run
+                                                Backtest</button>
+                                        </div>
+                                    </div>
+                                    <div id="bt-results" style="margin-top: 1rem; display:none;">
+                                        <div
+                                            style="display:flex; gap:20px; font-size: 1.1rem; padding: 10px; background: rgba(16, 185, 129, 0.1); border-radius: 6px; margin-bottom: 1rem;">
+                                            <div>Return: <span id="bt-ret"
+                                                    style="font-weight:bold; color:#10b981;">0%</span></div>
+                                            <div>Final Value: <span id="bt-val" style="font-weight:bold;">$0</span>
+                                            </div>
+                                        </div>
+                                        <div class="table-responsive"
+                                            style="max-height:250px; overflow-y:auto; scrollbar-width:thin;">
+                                            <table class="ds-table" style="font-size:0.85rem;">
+                                                <thead>
+                                                    <tr>
+                                                        <th>Date</th>
+                                                        <th>Signal</th>
+                                                        <th>Price</th>
+                                                        <th>Equity</th>
+                                                    </tr>
+                                                </thead>
+                                                <tbody id="bt-table"></tbody>
+                                            </table>
+                                        </div>
+                                    </div>
+                                    <p id="bt-msg" class="message"></p>
+                                </div>
+
                             </div>
                         </div>
 
@@ -231,6 +289,13 @@
             </div>
         </div>
     </footer>
+    <!-- POPUP MODAL -->
+    <div id="popup-overlay" class="popup-overlay" style="display:none;">
+        <div id="popup-box" class="popup-box">
+            <p id="popup-text"></p>
+            <button id="popup-ok" type="button">OK</button>
+        </div>
+    </div>
 </body>
 
 </html>
