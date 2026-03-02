@@ -3005,7 +3005,7 @@ async function fetchMarketIntell() {
                   <span style="font-size: 0.8rem; color: #94a3b8;">Vol Ratio:</span>
                   <span class="text-warning" style="font-weight: 700; display: flex; align-items: center; gap: 0.2rem;">
                     <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M22 12h-4l-3 9L9 3l-3 9H2"/></svg>
-                    ${a.volume_ratio.toFixed(1)}x
+                    ${(a.ratio || 0).toFixed(1)}x
                   </span>
                 </span>
               </li>
@@ -3336,18 +3336,21 @@ async function openRebalanceModal() {
       return;
     }
 
-    let html = `<p style="color:#b2bec3; font-size:0.9rem;">Total Value: <span style="color:#fff; font-weight:bold;">$${data.total_portfolio_value.toFixed(2)}</span></p>`;
+    const defaultCur = data.rebalance_targets.length > 0 ? getCurrencySymbol(data.rebalance_targets[0].symbol) : '$';
+
+    let html = `<p style="color:#b2bec3; font-size:0.9rem;">Total Value: <span style="color:#fff; font-weight:bold;">${defaultCur}${data.total_portfolio_value.toFixed(2)}</span></p>`;
     html += `<table class="ds-table" style="width:100%; text-align:left; font-size:0.85rem;">`;
-    html += `<thead><tr><th>Symbol</th><th>Current %</th><th>Target %</th><th>Action</th><th>Amount ($)</th></tr></thead><tbody>`;
+    html += `<thead><tr><th>Symbol</th><th>Current %</th><th>Target %</th><th>Action</th><th>Amount</th></tr></thead><tbody>`;
 
     data.rebalance_targets.forEach(t => {
       let actionColor = t.action === "BUY" ? "#00b894" : (t.action === "SELL" ? "#d63031" : "#b2bec3");
+      const rowCur = getCurrencySymbol(t.symbol);
       html += `<tr>
         <td>${t.symbol}</td>
         <td>${t.current_weight_pct.toFixed(2)}%</td>
         <td>${t.target_weight_pct.toFixed(2)}%</td>
         <td style="color:${actionColor}; font-weight:bold;">${t.action}</td>
-        <td>$${t.trade_value.toFixed(2)}</td>
+        <td>${rowCur}${t.trade_value.toFixed(2)}</td>
       </tr>`;
     });
 
