@@ -1583,7 +1583,7 @@ def portfolio_analytics():
                 "symbol": s["symbol"],
                 "invested": inv,
                 "current_val": cur_val,
-                "pl": cur_val - inv
+                "profit_loss": cur_val - inv
             })
             
         allocation = []
@@ -1597,8 +1597,8 @@ def portfolio_analytics():
                 })
                 
         if details:
-            best = max(details, key=lambda x: x["pl"])
-            worst = min(details, key=lambda x: x["pl"])
+            best = max(details, key=lambda x: x["profit_loss"])
+            worst = min(details, key=lambda x: x["profit_loss"])
         else:
             best = None
             worst = None
@@ -1608,7 +1608,7 @@ def portfolio_analytics():
         return jsonify({
             "total_invested": round(total_invested, 2),
             "total_current_value": round(total_current_value, 2),
-            "total_pl": round(total_current_value - total_invested, 2),
+            "total_profit_loss": round(total_current_value - total_invested, 2),
             "allocation": sorted(allocation, key=lambda x: x["percentage"], reverse=True),
             "best_performer": best,
             "worst_performer": worst,
@@ -1689,7 +1689,10 @@ def get_market_ticker():
                 continue
 
             ticker = yf.Ticker(asset["symbol"])
+            # Try 2d first, but if market was closed (weekend/holiday), we might need 5d to see a "previous" close
             hist = ticker.history(period="2d")
+            if len(hist) < 2:
+                hist = ticker.history(period="5d")
             
             if len(hist) >= 2:
                 current_price = float(hist["Close"].iloc[-1])
@@ -1698,11 +1701,16 @@ def get_market_ticker():
                 pct = (change / prev_price) * 100
             elif len(hist) == 1:
                 current_price = float(hist["Close"].iloc[-1])
-                prev_price = float(ticker.info.get("previousClose", current_price))
+                # Try to get previousClose from info as backup
+                try:
+                    prev_price = float(ticker.info.get("previousClose", current_price))
+                except:
+                    prev_price = current_price
                 change = current_price - prev_price
                 pct = ((change / prev_price) * 100) if prev_price != 0 else 0
             else:
                 try:
+                    # Final fallback to fast_info
                     current_price = float(ticker.fast_info.last_price)
                     prev_price = float(ticker.fast_info.previous_close)
                     change = current_price - prev_price

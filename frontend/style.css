@@ -487,6 +487,15 @@ video {
   text-shadow: 0 0 10px rgba(239, 68, 68, 0.4);
 }
 
+.ticker-value.neutral {
+  color: #94a3b8;
+}
+
+.ticker-value.neutral .change-pct {
+  text-shadow: none;
+  opacity: 0.7;
+}
+
 .ticker-sep {
   color: rgba(255, 255, 255, 0.1);
   margin-left: 1.5rem;

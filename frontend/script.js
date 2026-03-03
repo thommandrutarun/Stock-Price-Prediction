@@ -404,17 +404,16 @@ async function loadTickerData() {
       let changeDisplay = "";
       const isIndex = item.label.includes("SENSEX") || item.label.includes("NIFTY");
 
-      if (isIndex && item.pct !== 0) {
-        if (item.change > 0) {
-          colorClass = "up";
-          changeDisplay = ` <span class="change-pct">(▲ ${item.pct.toFixed(2)}%)</span>`;
-        } else if (item.change < 0) {
-          colorClass = "down";
-          changeDisplay = ` <span class="change-pct">(▼ ${Math.abs(item.pct).toFixed(2)}%)</span>`;
-        }
-      } else if (item.change !== 0) {
-        if (item.change > 0) colorClass = "up";
-        else if (item.change < 0) colorClass = "down";
+      if (item.change > 0) {
+        colorClass = "up";
+        changeDisplay = ` <span class="change-pct">(▲ ${item.pct.toFixed(2)}%)</span>`;
+      } else if (item.change < 0) {
+        colorClass = "down";
+        changeDisplay = ` <span class="change-pct">(▼ ${Math.abs(item.pct).toFixed(2)}%)</span>`;
+      } else if (isIndex) {
+        // Always show pct for indices even if 0
+        colorClass = "neutral";
+        changeDisplay = ` <span class="change-pct">(0.00%)</span>`;
       }
 
       tickerItemsHtml += `
@@ -3048,17 +3047,19 @@ async function renderPortfolioAnalytics() {
       const bestEl = document.getElementById("best-performer");
       const bestPl = document.getElementById("best-pl");
       if (data.best_performer && bestEl && bestPl) {
-        bestEl.textContent = data.best_performer.symbol;
+        bestEl.textContent = data.best_performer.symbol || "-";
         const cur = getCurrencySymbol(data.best_performer.symbol);
-        bestPl.textContent = cur + data.best_performer.profit_loss.toFixed(2);
+        const val = data.best_performer.profit_loss !== undefined ? data.best_performer.profit_loss : (data.best_performer.pl || 0);
+        bestPl.textContent = cur + val.toFixed(2);
       }
 
       const worstEl = document.getElementById("worst-performer");
       const worstPl = document.getElementById("worst-pl");
       if (data.worst_performer && worstEl && worstPl) {
-        worstEl.textContent = data.worst_performer.symbol;
+        worstEl.textContent = data.worst_performer.symbol || "-";
         const cur = getCurrencySymbol(data.worst_performer.symbol);
-        worstPl.textContent = cur + data.worst_performer.profit_loss.toFixed(2);
+        const val = data.worst_performer.profit_loss !== undefined ? data.worst_performer.profit_loss : (data.worst_performer.pl || 0);
+        worstPl.textContent = cur + val.toFixed(2);
       }
 
       const divScore = document.getElementById("diversity-score");
