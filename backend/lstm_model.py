@@ -1,14 +1,20 @@
 import numpy as np
-import tensorflow as tf
-from tensorflow.keras.models import Sequential
-from tensorflow.keras.layers import LSTM, Dense
+import pandas as pd
 from sklearn.preprocessing import MinMaxScaler
+from sklearn.linear_model import LinearRegression
+import warnings
 
-def prepare_data(prices, look_back=60):
-    """
-    Prepares data for LSTM model.
-    Scales data to 0-1 range and creates sequences.
-    """
+# Try to import TensorFlow for the primary LSTM model
+try:
+    import tensorflow as tf
+    from tensorflow.keras.models import Sequential
+    from tensorflow.keras.layers import LSTM, Dense
+    HAS_TF = True
+except ImportError:
+    HAS_TF = False
+    print("Warning: TensorFlow not found. Falling back to Scikit-Learn Linear Regression for AI predictions.")
+
+def prepare_data_lstm(prices, look_back=60):
     scaler = MinMaxScaler(feature_range=(0, 1))
     prices_array = np.array(prices).reshape(-1, 1)
     scaled_prices = scaler.fit_transform(prices_array)
@@ -23,10 +29,7 @@ def prepare_data(prices, look_back=60):
     
     return X, y, scaler, scaled_prices
 
-def build_model(input_shape):
-    """
-    Builds a simple LSTM model.
-    """
+def build_lstm_model(input_shape):
     model = Sequential()
     model.add(LSTM(units=50, return_sequences=True, input_shape=input_shape))
     model.add(LSTM(units=50))
@@ -36,37 +39,47 @@ def build_model(input_shape):
 
 def predict_lstm(prices, days=5, look_back=60):
     """
-    Trains an LSTM model on the fly and predicts the next N days.
+    Predicts future prices. Uses LSTM if TensorFlow is available, 
+    otherwise falls back to Linear Regression.
     """
-    if len(prices) < look_back + 10:
+    if len(prices) < look_back + 5:
         return []
 
-    # 1. Prepare Data
-    X, y, scaler, scaled_prices = prepare_data(prices, look_back)
+    if HAS_TF:
+        try:
+            # 1. Prepare Data
+            X, y, scaler, scaled_prices = prepare_data_lstm(prices, look_back)
+            # 2. Build Model
+            model = build_lstm_model((X.shape[1], 1))
+            # 3. Train Model
+            model.fit(X, y, epochs=5, batch_size=32, verbose=0)
+            # 4. Predict
+            predictions = []
+            current_batch = scaled_prices[-look_back:]
+            current_batch = current_batch.reshape((1, look_back, 1))
+            for _ in range(days):
+                pred_scaled = model.predict(current_batch, verbose=0)
+                pred_price = scaler.inverse_transform(pred_scaled)[0][0]
+                predictions.append(round(float(pred_price), 2))
+                next_seq = np.append(current_batch[0][1:], pred_scaled)
+                current_batch = next_seq.reshape((1, look_back, 1))
+            return predictions
+        except Exception as e:
+            print(f"LSTM training failed: {e}. Falling back to Linear Regression.")
+            # Fall through to Linear Regression
 
-    # 2. Build Model
-    model = build_model((X.shape[1], 1))
-
-    # 3. Train Model
-    # 5 epochs provides a balance between speed and 'learning' effect
-    model.fit(X, y, epochs=5, batch_size=32, verbose=0)
-
-    # 4. Predict N Days
-    predictions = []
-    current_batch = scaled_prices[-look_back:]  # Last 60 days
-    current_batch = current_batch.reshape((1, look_back, 1))
-
-    for _ in range(days):
-        # Predict 1 step
-        pred_scaled = model.predict(current_batch, verbose=0)
-        
-        # Inverse transform to get real price
-        pred_price = scaler.inverse_transform(pred_scaled)[0][0]
-        predictions.append(round(float(pred_price), 2))
-
-        # Update batch: remove first, add new prediction
-        # current_batch is (1, 60, 1)
-        next_seq = np.append(current_batch[0][1:], pred_scaled)
-        current_batch = next_seq.reshape((1, look_back, 1))
+    # --- Linear Regression Fallback ---
+    # We use the same look_back logic but with a simpler linear model
+    # X = indices [0, 1, 2...], y = prices
+    y = np.array(prices[-look_back:]).reshape(-1, 1)
+    X = np.array(range(len(y))).reshape(-1, 1)
     
-    return predictions
+    model = LinearRegression()
+    model.fit(X, y)
+    
+    # Predict next N steps
+    last_idx = len(y) - 1
+    future_X = np.array(range(last_idx + 1, last_idx + 1 + days)).reshape(-1, 1)
+    future_y = model.predict(future_X)
+    
+    return [round(float(p[0]), 2) for p in future_y]

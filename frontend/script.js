@@ -748,6 +748,139 @@ async function loadStockInsights(symbol) {
   }
 }
 
+// Global state for active indicators
+const activeIndicators = {
+  rsi: false,
+  macd: false,
+  bb: false
+};
+
+function toggleIndicator(indicatorId) {
+  const btn = document.getElementById(`btn-${indicatorId}`);
+  if (!btn) return;
+
+  // Toggle active state
+  activeIndicators[indicatorId] = !activeIndicators[indicatorId];
+  if (activeIndicators[indicatorId]) {
+    btn.classList.add('active');
+  } else {
+    btn.classList.remove('active');
+  }
+
+  // Check if we have data to re-render
+  if (chartSeries && chartSeries.length > 0) {
+    renderChart(chartSeries, currentSymbol);
+  }
+}
+
+function calculateSMA(data, period, key = 'close') {
+  let sma = [];
+  for (let i = 0; i < data.length; i++) {
+    if (i < period - 1) {
+      sma.push(null);
+    } else {
+      let sum = 0;
+      for (let j = 0; j < period; j++) {
+        sum += data[i - j][key];
+      }
+      sma.push(sum / period);
+    }
+  }
+  return sma;
+}
+
+function calculateRSI(data, period = 14, key = 'close') {
+  let rsi = Array(data.length).fill(null);
+  if (data.length <= period) return rsi;
+
+  let gains = 0;
+  let losses = 0;
+
+  for (let i = 1; i <= period; i++) {
+    let diff = data[i][key] - data[i - 1][key];
+    if (diff > 0) gains += diff;
+    else losses -= diff;
+  }
+
+  let avgGain = gains / period;
+  let avgLoss = losses / period;
+
+  for (let i = period; i < data.length; i++) {
+    if (i > period) {
+      let diff = data[i][key] - data[i - 1][key];
+      let gain = diff > 0 ? diff : 0;
+      let loss = diff < 0 ? -diff : 0;
+
+      avgGain = (avgGain * (period - 1) + gain) / period;
+      avgLoss = (avgLoss * (period - 1) + loss) / period;
+    }
+
+    let rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+    rsi[i] = 100 - (100 / (1 + rs));
+  }
+  return rsi;
+}
+
+function calculateBB(data, period = 20, stdDev = 2, key = 'close') {
+  let upper = Array(data.length).fill(null);
+  let lower = Array(data.length).fill(null);
+  let sma = calculateSMA(data, period, key);
+
+  for (let i = period - 1; i < data.length; i++) {
+    let sumSquares = 0;
+    for (let j = 0; j < period; j++) {
+      let diff = data[i - j][key] - sma[i];
+      sumSquares += diff * diff;
+    }
+    let sd = Math.sqrt(sumSquares / period);
+    upper[i] = sma[i] + (sd * stdDev);
+    lower[i] = sma[i] - (sd * stdDev);
+  }
+  return { upper, lower, sma };
+}
+
+function calculateMACD(data, shortPeriod = 12, longPeriod = 26, signalPeriod = 9, key = 'close') {
+  function ema(data, period) {
+    let k = 2 / (period + 1);
+    let emaArray = Array(data.length).fill(null);
+    if (data.length <= period) return emaArray;
+
+    let sum = 0;
+    for (let i = 0; i < period; i++) sum += data[i][key];
+    let initialEma = sum / period;
+
+    emaArray[period - 1] = initialEma;
+    for (let i = period; i < data.length; i++) {
+      emaArray[i] = (data[i][key] - emaArray[i - 1]) * k + emaArray[i - 1];
+    }
+    return emaArray;
+  }
+
+  let shortEma = ema(data, shortPeriod);
+  let longEma = ema(data, longPeriod);
+  let macdLine = Array(data.length).fill(null);
+
+  for (let i = longPeriod - 1; i < data.length; i++) {
+    macdLine[i] = shortEma[i] - longEma[i];
+  }
+
+  let signalLine = Array(data.length).fill(null);
+  let validMacd = macdLine.slice(longPeriod - 1);
+  if (validMacd.length > signalPeriod) {
+    let k = 2 / (signalPeriod + 1);
+    let sum = 0;
+    for (let i = 0; i < signalPeriod; i++) sum += validMacd[i];
+    let initialSignal = sum / signalPeriod;
+
+    signalLine[longPeriod - 1 + signalPeriod - 1] = initialSignal;
+    for (let i = longPeriod - 1 + signalPeriod; i < data.length; i++) {
+      signalLine[i] = (macdLine[i] - signalLine[i - 1]) * k + signalLine[i - 1];
+    }
+  }
+
+  return { macdLine, signalLine };
+}
+
 async function loadHistory() {
   const symbolInput = document.getElementById("symbol");
   if (!symbolInput) return;
@@ -791,6 +924,16 @@ async function loadHistory() {
     // Fetch News & Sentiment insights
     loadStockInsights(symbol);
     fetchValuation(symbol);
+    fetchDetailedFundamentals(symbol); // Phase 5
+
+    // Update current price display
+    const priceDisplay = document.getElementById("current-price-display");
+    if (priceDisplay && data.length > 0) {
+      const latestPrice = data[data.length - 1].close;
+      const currencySymbol = typeof getCurrencySymbol === 'function' ? getCurrencySymbol(symbol) : (symbol.endsWith('.NS') || symbol.endsWith('.BO') ? '₹' : '$');
+      priceDisplay.textContent = `Current Price: ${currencySymbol}${latestPrice.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      priceDisplay.style.display = "inline-block";
+    }
 
     if (msg) msg.textContent = "";
 
@@ -808,18 +951,111 @@ function renderChart(data, symbol) {
   const currencySymbol = getCurrencySymbol(symbol);
   const currencyCode = currencySymbol === "₹" ? "INR" : "USD";
 
+  const seriesData = [{
+    name: 'Price',
+    type: currentChartType,
+    data: data.map(d => ({
+      x: new Date(d.date),
+      y: currentChartType === 'candlestick'
+        ? [d.open, d.high, d.low, d.close]
+        : d.close
+    }))
+  }];
+
+  const yaxes = [{
+    seriesName: 'Price',
+    tooltip: { enabled: true },
+    axisBorder: { show: true, color: '#475569' },
+    axisTicks: { show: true, color: '#475569' },
+    labels: {
+      style: { colors: '#cbd5e1', fontSize: '11px' },
+      formatter: (val) => val === undefined || val === null ? "..." : currencySymbol + val.toFixed(2)
+    },
+    title: {
+      text: `Price (${currencyCode})`,
+      style: { color: '#94a3b8', fontSize: '13px', fontWeight: 600 }
+    }
+  }];
+
+  // Add indicators
+  if (activeIndicators.bb) {
+    const bb = calculateBB(data);
+    seriesData.push({
+      name: 'BB Upper',
+      type: 'line',
+      data: data.map((d, i) => ({ x: new Date(d.date), y: bb.upper[i] }))
+    });
+    seriesData.push({
+      name: 'BB Lower',
+      type: 'line',
+      data: data.map((d, i) => ({ x: new Date(d.date), y: bb.lower[i] }))
+    });
+  }
+
+  if (activeIndicators.macd) {
+    const macd = calculateMACD(data);
+    seriesData.push({
+      name: 'MACD',
+      type: 'line',
+      data: data.map((d, i) => ({ x: new Date(d.date), y: macd.macdLine[i] }))
+    });
+    seriesData.push({
+      name: 'MACD Signal',
+      type: 'line',
+      data: data.map((d, i) => ({ x: new Date(d.date), y: macd.signalLine[i] }))
+    });
+
+    // We add a separate y-axis for MACD since its scale is different from price
+    yaxes.push({
+      seriesName: 'MACD',
+      opposite: true,
+      axisBorder: { show: true, color: '#475569' },
+      axisTicks: { show: true, color: '#475569' },
+      labels: {
+        style: { colors: '#cbd5e1', fontSize: '11px' },
+        formatter: (val) => val === undefined || val === null ? "..." : val.toFixed(2)
+      },
+      title: {
+        text: 'MACD',
+        style: { color: '#94a3b8', fontSize: '13px', fontWeight: 600 }
+      }
+    });
+
+    // Bind tooltip for MACD Signal to the MACD axis as well
+    yaxes.push({ seriesName: 'MACD Signal', opposite: true, show: false });
+  }
+
+  if (activeIndicators.rsi) {
+    const rsi = calculateRSI(data);
+    seriesData.push({
+      name: 'RSI',
+      type: 'line',
+      data: data.map((d, i) => ({ x: new Date(d.date), y: rsi[i] }))
+    });
+
+    // Add separate y-axis for RSI (scale 0-100)
+    yaxes.push({
+      seriesName: 'RSI',
+      opposite: true,
+      min: 0,
+      max: 100,
+      axisBorder: { show: true, color: '#475569' },
+      axisTicks: { show: true, color: '#475569' },
+      labels: {
+        style: { colors: '#cbd5e1', fontSize: '11px' },
+        formatter: (val) => val === undefined || val === null ? "..." : val.toFixed(2)
+      },
+      title: {
+        text: 'RSI',
+        style: { color: '#94a3b8', fontSize: '13px', fontWeight: 600 }
+      }
+    });
+  }
+
+
   const options = {
-    series: [{
-      name: 'Price',
-      data: data.map(d => ({
-        x: new Date(d.date),
-        y: currentChartType === 'candlestick'
-          ? [d.open, d.high, d.low, d.close]
-          : d.close
-      }))
-    }],
+    series: seriesData,
     chart: {
-      type: currentChartType,
       height: 400,
       background: '#0f172a', // Solid dark background for professional export (matches Slate-900)
       fontFamily: 'Inter, sans-serif',
@@ -886,19 +1122,7 @@ function renderChart(data, symbol) {
         style: { color: '#94a3b8', fontSize: '13px', fontWeight: 600 }
       }
     },
-    yaxis: {
-      tooltip: { enabled: true },
-      axisBorder: { show: true, color: '#475569' },
-      axisTicks: { show: true, color: '#475569' },
-      labels: {
-        style: { colors: '#cbd5e1', fontSize: '11px' },
-        formatter: (val) => currencySymbol + val.toFixed(2)
-      },
-      title: {
-        text: `Price (${currencyCode})`,
-        style: { color: '#94a3b8', fontSize: '13px', fontWeight: 600 }
-      }
-    },
+    yaxis: yaxes,
     plotOptions: {
       candlestick: {
         colors: { upward: '#10b981', downward: '#ef4444' },
@@ -907,7 +1131,7 @@ function renderChart(data, symbol) {
     },
     stroke: {
       curve: 'smooth',
-      width: 2
+      width: activeIndicators.macd || activeIndicators.rsi || activeIndicators.bb ? 1.5 : 2
     },
     responsive: [
       {
@@ -994,7 +1218,9 @@ async function predict() {
     if (!res) return;
 
     if (!res.ok) {
-      throw new Error("Prediction API failed");
+      const err = await res.json();
+      list.innerHTML = `<li style="color:#ff7675;">${err.message || 'Error loading predictions'}</li>`;
+      return;
     }
 
     const data = await res.json();
@@ -3156,15 +3382,16 @@ async function fetchValuation(symbol) {
     const currPrice = data.current_price;
     const intValue = data.intrinsic_value;
     const color = data.sentiment === "Undervalued" ? "#00b894" : "#d63031";
+    const currencySymbol = typeof getCurrencySymbol === 'function' ? getCurrencySymbol(symbol) : (symbol.endsWith('.NS') || symbol.endsWith('.BO') ? '₹' : '$');
 
     content.innerHTML = `
       <div style="display:flex; justify-content:space-between;">
         <span style="color:#b2bec3;">Current Price:</span>
-        <span style="font-weight:bold;">$${currPrice.toFixed(2)}</span>
+        <span style="font-weight:bold;">${currencySymbol}${currPrice.toFixed(2)}</span>
       </div>
       <div style="display:flex; justify-content:space-between;">
         <span style="color:#b2bec3;">Intrinsic Value (DCF):</span>
-        <span style="font-weight:bold; color:${color};">$${intValue.toFixed(2)}</span>
+        <span style="font-weight:bold; color:${color};">${currencySymbol}${intValue.toFixed(2)}</span>
       </div>
       <div style="display:flex; justify-content:space-between;">
         <span style="color:#b2bec3;">Safety Margin:</span>
@@ -3423,3 +3650,203 @@ async function runBacktest() {
     msg.className = "message error";
   }
 }
+
+/* =========================================
+   PHASE 5: ADVANCED FEATURES LOGIC
+   ========================================= */
+
+// --- 1. AI Market Assistant ---
+function toggleAIChat() {
+  const widget = document.getElementById("ai-chat-widget");
+  if (!widget) return;
+
+  widget.classList.toggle("ai-chat-minimized");
+
+  // Toggle body display based on minimized class
+  const body = document.getElementById("ai-chat-body");
+  if (body) {
+    body.style.display = widget.classList.contains("ai-chat-minimized") ? "none" : "flex";
+  }
+}
+
+function handleAIChatKey(e) {
+  if (e.key === "Enter") sendAIChatMessage();
+}
+
+async function sendAIChatMessage() {
+  const input = document.getElementById("ai-chat-input");
+  const query = input.value.trim();
+  if (!query) return;
+
+  const container = document.getElementById("ai-chat-messages");
+
+  // Append User Msg
+  const userDiv = document.createElement("div");
+  userDiv.className = "ai-msg user";
+  userDiv.textContent = query;
+  container.appendChild(userDiv);
+  input.value = "";
+  container.scrollTop = container.scrollHeight;
+
+  // Loading bubble
+  const botDiv = document.createElement("div");
+  botDiv.className = "ai-msg bot";
+  botDiv.textContent = "...";
+  container.appendChild(botDiv);
+
+  try {
+    const res = await apiFetch("/ai/chat", {
+      method: "POST",
+      body: JSON.stringify({ query })
+    });
+    const data = await res.json();
+    botDiv.textContent = data.response;
+  } catch (e) {
+    botDiv.textContent = "Sorry, I'm having trouble connecting right now.";
+  }
+  container.scrollTop = container.scrollHeight;
+}
+
+// --- 2. Fundamental Data Expansion ---
+async function fetchDetailedFundamentals(symbol) {
+  const container = document.getElementById("stock-fundamentals");
+  const content = document.getElementById("fundamentals-content");
+  if (!container || !content) return;
+
+  container.style.display = "block";
+  content.innerHTML = '<span class="loading-mini">Loading...</span>';
+
+  try {
+    const res = await apiFetch(`/stocks/${symbol}/fundamentals`);
+    if (!res || !res.ok) throw new Error();
+    const data = await res.json();
+
+    const cur = getCurrencySymbol(symbol);
+    const format = (val, isCur = false) => {
+      if (val === null || val === undefined) return "N/A";
+      if (typeof val === 'number') {
+        if (val > 1e9) return (isCur ? cur : '') + (val / 1e9).toFixed(2) + "B";
+        if (val > 1e6) return (isCur ? cur : '') + (val / 1e6).toFixed(2) + "M";
+        return (isCur ? cur : '') + val.toLocaleString();
+      }
+      return val;
+    };
+
+    content.innerHTML = `
+      <div class="fundamental-item"><span class="fundamental-label">Mkt Cap</span><span class="fundamental-value">${format(data.market_cap, true)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">P/E Ratio</span><span class="fundamental-value">${format(data.pe_ratio)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">Div Yield</span><span class="fundamental-value">${data.dividend_yield ? data.dividend_yield.toFixed(2) + '%' : '0%'}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">Beta</span><span class="fundamental-value">${format(data.beta)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">EPS</span><span class="fundamental-value">${format(data.eps, true)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">52W High</span><span class="fundamental-value">${format(data['52w_high'], true)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">52W Low</span><span class="fundamental-value">${format(data['52w_low'], true)}</span></div>
+      <div class="fundamental-item"><span class="fundamental-label">Margins</span><span class="fundamental-value">${data.profit_margins ? data.profit_margins.toFixed(2) + '%' : '0%'}</span></div>
+    `;
+  } catch (e) {
+    container.style.display = "none";
+  }
+}
+
+
+
+// Global exports
+window.toggleAIChat = toggleAIChat;
+window.sendAIChatMessage = sendAIChatMessage;
+window.handleAIChatKey = handleAIChatKey;
+window.toggleIndicator = toggleIndicator;
+
+// --- 4. Price Alerts ---
+function openAlertModal() {
+  if (!currentSymbol) {
+    alert("Please load a stock first.");
+    return;
+  }
+  document.getElementById("alert-symbol-text").textContent = currentSymbol;
+  document.getElementById("alertModal").style.display = "flex";
+  loadActiveAlerts();
+}
+
+async function loadActiveAlerts() {
+  const list = document.getElementById("active-alerts-list");
+  if (!list) return;
+
+  list.innerHTML = '<li>Loading...</li>';
+
+  try {
+    const res = await apiFetch("/alerts");
+    const alerts = await res.json();
+
+    list.innerHTML = "";
+    if (alerts.length === 0) {
+      list.innerHTML = '<li style="color:#64748b;">No active alerts</li>';
+      return;
+    }
+
+    alerts.forEach(a => {
+      const li = document.createElement("li");
+      li.style.display = "flex";
+      li.style.justifyContent = "space-between";
+      li.style.alignItems = "center";
+      li.style.padding = "5px 0";
+      li.style.borderBottom = "1px solid rgba(255,255,255,0.05)";
+
+      li.innerHTML = `
+        <span><b>${a.symbol}</b> ${a.condition} ${a.target_price}</span>
+        <button onclick="deleteAlert(${a.id})" style="background:none; border:none; color:#ff7675; cursor:pointer; font-size:1.2rem;">&times;</button>
+      `;
+      list.appendChild(li);
+    });
+  } catch (e) {
+    list.innerHTML = '<li>Error loading alerts</li>';
+  }
+}
+
+async function saveAlert() {
+  const condition = document.getElementById("alert-condition").value;
+  const price = document.getElementById("alert-price").value;
+
+  if (!price) {
+    alert("Please enter a target price.");
+    return;
+  }
+
+  try {
+    const res = await apiFetch("/alerts", {
+      method: "POST",
+      body: JSON.stringify({
+        symbol: currentSymbol,
+        condition: condition,
+        target_price: parseFloat(price)
+      })
+    });
+
+    if (res.ok) {
+      alert("Alert set successfully!");
+      document.getElementById("alert-price").value = "";
+      loadActiveAlerts();
+    } else {
+      const data = await res.json();
+      alert(data.message || "Failed to set alert.");
+    }
+  } catch (e) {
+    alert("Network Error");
+  }
+}
+
+async function deleteAlert(id) {
+  if (!confirm("Remove this alert?")) return;
+
+  try {
+    const res = await apiFetch(`/alerts/${id}`, {
+      method: "DELETE"
+    });
+    if (res.ok) loadActiveAlerts();
+  } catch (e) {
+    alert("Network Error");
+  }
+}
+
+// Global exports
+window.openAlertModal = openAlertModal;
+window.saveAlert = saveAlert;
+window.deleteAlert = deleteAlert;

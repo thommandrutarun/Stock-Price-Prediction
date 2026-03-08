@@ -17,9 +17,9 @@ def init_db():
     )
     cursor = conn.cursor()
     
-    print("Reading database.sql...")
-    with open("database.sql", "r") as f:
-        sql_content = f.read()
+    # print("Reading database.sql...")
+    # with open("database.sql", "r") as f:
+    #     sql_content = f.read()
     
     # Split by delimiter if possible, but basic splitting by ; might work for simple tables
     # However, triggers use DELIMITER $$, so we need to be careful.
@@ -47,8 +47,19 @@ def init_db():
             message TEXT NOT NULL,
             timestamp DATETIME DEFAULT CURRENT_TIMESTAMP
         );
+        """,
         """
-
+        CREATE TABLE IF NOT EXISTS price_alerts (
+            id INT AUTO_INCREMENT PRIMARY KEY,
+            user_id INT NOT NULL,
+            symbol VARCHAR(10) NOT NULL,
+            target_price DECIMAL(10,2) NOT NULL,
+            `condition` ENUM('ABOVE', 'BELOW') NOT NULL,
+            is_active BOOLEAN DEFAULT TRUE,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+            FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+        );
+        """
     ]
     
     for cmd in commands:

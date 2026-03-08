@@ -20,7 +20,8 @@ except ImportError:
     print("Warning: LSTM model dependencies not found. AI prediction will be disabled.")
     HAS_LSTM = False
     def predict_lstm(*args, **kwargs):
-        return {"error": "LSTM prediction currently unavailable"}
+        # Return an empty list or special value that app.py can identify
+        return None
 
 
 import os
@@ -660,17 +661,41 @@ def stock_news(symbol):
     try:
         ticker = yf.Ticker(symbol)
         news = ticker.news
-        # Sanitize news data for JSON
+        print(f"--- DEBUG NEWS FETCH for {symbol} ---")
+        print(f"Type of news: {type(news)}")
+        if news is None:
+            print("News is None!")
+            news = []
         safe_news = []
         for n in news:
-            safe_news.append({
-                "uuid": n.get("uuid"),
-                "title": n.get("title"),
-                "publisher": n.get("publisher"),
-                "link": n.get("link"),
-                "providerPublishTime": n.get("providerPublishTime"),
-                "type": n.get("type")
-            })
+            try:
+                if not n: continue
+                # Handle newer nested yfinance format
+                content = n.get("content", {}) if isinstance(n, dict) else {}
+                title = n.get("title") or content.get("title")
+                publisher = n.get("publisher") or content.get("provider", {}).get("displayName")
+                
+                # Link parsing can be tricky
+                link = "#"
+                ct_url = content.get("clickThroughUrl")
+                if isinstance(ct_url, dict):
+                    link = ct_url.get("url") or "#"
+                elif n.get("link"):
+                    link = n.get("link")
+                elif n.get("url"):
+                    link = n.get("url")
+                
+                if title: # Only add if we have at least a title
+                    safe_news.append({
+                        "uuid": n.get("uuid") if isinstance(n, dict) else None,
+                        "title": title,
+                        "publisher": publisher or "Unknown",
+                        "link": link,
+                        "providerPublishTime": (n.get("providerPublishTime") if isinstance(n, dict) else None) or content.get("pubDate")
+                    })
+            except Exception as e:
+                print(f"Skipping a news item due to error: {e}")
+                continue
         return jsonify({"news": safe_news}), 200
     except Exception as e:
         print(f"Error fetching news for {symbol}: {e}")
@@ -682,7 +707,7 @@ def stock_news(symbol):
 def stock_sentiment(symbol):
     try:
         ticker = yf.Ticker(symbol)
-        news = ticker.news
+        news = ticker.news if ticker.news else []
         
         bullish_words = ['up', 'rise', 'gain', 'growth', 'positive', 'buy', 'bull', 'surge', 'high', 'profit', 'beat']
         bearish_words = ['down', 'fall', 'loss', 'decline', 'negative', 'sell', 'bear', 'drop', 'low', 'miss', 'debt']
@@ -690,7 +715,8 @@ def stock_sentiment(symbol):
         score = 0
         count = 0
         for item in news:
-            title = item.get('title', '').lower()
+            content = item.get("content", {})
+            title = (item.get('title') or content.get('title') or "").lower()
             count += 1
             for word in bullish_words:
                 if word in title: score += 1
@@ -761,9 +787,17 @@ def predict(symbol):
     if steps > 60: steps = 60 # Allow more steps for intraday (1 hour)
 
     try:
+        # Check if AI model is enabled
+        if not HAS_LSTM:
+             return jsonify({"message": "LSTM prediction module not loaded. Please check backend dependencies (TensorFlow).", "predictions": []}), 503
+
         # Use LSTM to predict sequence
         # This returns a list of N floats
         predicted_prices = predict_lstm(closes, days=steps)
+        
+        if predicted_prices is None or (isinstance(predicted_prices, dict) and "error" in predicted_prices):
+             return jsonify({"message": "AI Prediction is currently unavailable", "predictions": []}), 503
+
     except Exception as e:
         print(f"LSTM Error: {e}")
         return jsonify({"message": f"AI Model Error: {str(e)}", "predictions": []}), 500
@@ -1999,6 +2033,199 @@ def compare_stocks():
     except Exception as e:
         print(f"Comparison Error: {e}")
         return jsonify({"message": "Comparison failed", "error": str(e)}), 500
+
+# -------- PHASE 5: ADVANCED FEATURES & TECHNICALS --------
+
+@app.route("/api/alerts", methods=["GET", "POST"])
+@jwt_required()
+def handle_alerts():
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    
+    if request.method == "GET":
+        try:
+            cur.execute("SELECT * FROM price_alerts WHERE user_id = %s", (user_id,))
+            alerts = cur.fetchall()
+            return jsonify(alerts), 200
+        except Exception as e:
+            return jsonify({"message": "Error fetching alerts"}), 500
+        finally:
+            cur.close()
+            conn.close()
+            
+    elif request.method == "POST":
+        data = request.get_json()
+        symbol = data.get("symbol")
+        target_price = data.get("target_price")
+        condition = data.get("condition") # 'ABOVE' or 'BELOW'
+        
+        if not all([symbol, target_price, condition]):
+            return jsonify({"message": "Missing alert parameters"}), 400
+            
+        try:
+            cur.execute(
+                "INSERT INTO price_alerts (user_id, symbol, target_price, `condition`) VALUES (%s, %s, %s, %s)",
+                (user_id, symbol.upper(), target_price, condition.upper())
+            )
+            conn.commit()
+            return jsonify({"message": "Alert created successfully"}), 201
+        except Exception as e:
+            return jsonify({"message": "Error creating alert"}), 500
+        finally:
+            cur.close()
+            conn.close()
+
+@app.route("/api/alerts/<int:alert_id>", methods=["DELETE"])
+@jwt_required()
+def delete_alert(alert_id):
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        cur.execute("DELETE FROM price_alerts WHERE id = %s AND user_id = %s", (alert_id, user_id))
+        conn.commit()
+        return jsonify({"message": "Alert deleted"}), 200
+    except Exception as e:
+        return jsonify({"message": "Error deleting alert"}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+@app.route("/api/stocks/<symbol>/indicators", methods=["GET"])
+@jwt_required()
+def get_indicators(symbol):
+    try:
+        import numpy as np
+        df = get_history(symbol, "6mo")
+        if df.empty:
+            return jsonify({"message": "No data for indicators"}), 404
+            
+        # RSI 14
+        delta = df['close'].diff()
+        gain = (delta.where(delta > 0, 0)).rolling(window=14).mean()
+        loss = (-delta.where(delta < 0, 0)).rolling(window=14).mean()
+        rs = gain / loss
+        df['rsi'] = 100 - (100 / (1 + rs))
+        
+        # MACD (12, 26, 9)
+        exp1 = df['close'].ewm(span=12, adjust=False).mean()
+        exp2 = df['close'].ewm(span=26, adjust=False).mean()
+        df['macd'] = exp1 - exp2
+        df['signal_line'] = df['macd'].ewm(span=9, adjust=False).mean()
+        
+        # Bollinger Bands (20, 2)
+        df['ma20'] = df['close'].rolling(window=20).mean()
+        df['std20'] = df['close'].rolling(window=20).std()
+        df['upper_bb'] = df['ma20'] + (df['std20'] * 2)
+        df['lower_bb'] = df['ma20'] - (df['std20'] * 2)
+        
+        # Clean for JSON
+        df = df.replace([np.inf, -np.inf], np.nan).fillna(0)
+        
+        result = {
+            "dates": [d.strftime("%Y-%m-%d") if isinstance(d, (dt.date, dt.datetime)) else str(d)[:10] for d in df['date']],
+            "rsi": df['rsi'].tolist(),
+            "macd": df['macd'].tolist(),
+            "macd_signal": df['signal_line'].tolist(),
+            "upper_bb": df['upper_bb'].tolist(),
+            "lower_bb": df['lower_bb'].tolist(),
+            "ma20": df['ma20'].tolist()
+        }
+        return jsonify(result), 200
+    except Exception as e:
+        print(f"Indicator Error: {e}")
+        return jsonify({"message": "Failed to compute indicators"}), 500
+
+@app.route("/api/stocks/<symbol>/fundamentals", methods=["GET"])
+@jwt_required()
+def get_fundamentals(symbol):
+    try:
+        ticker = yf.Ticker(symbol)
+        info = ticker.info
+        
+        fundamentals = {
+            "symbol": symbol,
+            "market_cap": info.get("marketCap"),
+            "pe_ratio": info.get("trailingPE"),
+            "forward_pe": info.get("forwardPE"),
+            "eps": info.get("trailingEps"),
+            "dividend_yield": info.get("dividendYield", 0) * 100 if info.get("dividendYield") else 0,
+            "beta": info.get("beta"),
+            "52w_high": info.get("fiftyTwoWeekHigh"),
+            "52w_low": info.get("fiftyTwoWeekLow"),
+            "volume": info.get("volume"),
+            "avg_volume": info.get("averageVolume"),
+            "profit_margins": info.get("profitMargins", 0) * 100 if info.get("profitMargins") else 0,
+            "revenue": info.get("totalRevenue")
+        }
+        return jsonify(fundamentals), 200
+    except Exception as e:
+        return jsonify({"message": "Fundamentals fetch failed"}), 500
+
+@app.route("/api/ai/chat", methods=["POST"])
+@jwt_required()
+def ai_chat():
+    data = request.get_json()
+    query = data.get("query", "")
+    user_id = int(get_jwt_identity())
+    
+    if not query:
+        return jsonify({"response": "Please ask me something!"}), 400
+        
+    api_key = os.getenv("GEMINI_API_KEY")
+    
+    # Fallback/Mock Response if no API key
+    if not api_key:
+        responses = {
+            "hello": "Hello! I am your AI Market Assistant. How can I help you today?",
+            "how are you": "I'm performing at peak efficiency! Analyzing markets 24/7.",
+            "help": "I can help you analyze stocks, explain financial terms, or review your portfolio.",
+            "portfolio": "You can view your asset allocation and P/L in the Portfolio tab. Diversity is key to long-term success.",
+            "aapl": "Apple Inc. (AAPL) is a tech giant. Its recent performance shows strong services growth.",
+            "tsla": "Tesla (TSLA) is high volatility. Watch for EV adoption rates and regulatory credits.",
+            "btc": "Bitcoin (BTC) is digital gold. It has high volatility but high potential returns.",
+            "market": "Markets are dynamic. Always consider both technicals like RSI and fundamentals like P/E ratios."
+        }
+        
+        # Simple keyword matching for mock
+        q_lower = query.lower()
+        for key in responses:
+            if key in q_lower:
+                return jsonify({"response": responses[key] + " (Note: This is a demo response as no Gemini API key is configured.)"}), 200
+                
+        return jsonify({"response": "That's an interesting question! As an AI assistant, I recommend looking at both price trends and company fundamentals before making any decision. (Demo Mode)"}), 200
+
+    # Real Gemini API Call (Using requests for simplicity if SDK not installed)
+    try:
+        import requests as py_req
+        url = f"https://generativelanguage.googleapis.com/v1beta/models/gemini-flash-latest:generateContent?key={api_key}"
+        payload = {
+            "contents": [{
+                "parts": [{
+                    "text": f"You are a helpful stock market assistant for the 'Stock Price Prediction System'. Answer concisely and professionally. User query: {query}"
+                }]
+            }]
+        }
+        res = py_req.post(url, json=payload)
+        res_data = res.json()
+        
+        if res.status_code != 200:
+            print(f"Gemini API Error (Status {res.status_code}): {res_data}")
+            return jsonify({"response": "I'm having trouble connecting to my AI backend. This usually happens if the API key is invalid or quota is exceeded."}), 500
+
+        if 'candidates' in res_data and len(res_data['candidates']) > 0:
+            ai_text = res_data['candidates'][0]['content']['parts'][0]['text']
+            return jsonify({"response": ai_text}), 200
+        else:
+            print(f"Gemini API Unexpected Response: {res_data}")
+            return jsonify({"response": "I received an empty response from the AI. Please try again."}), 500
+
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        print(f"Internal Gemini Integration Error: {e}")
+        return jsonify({"response": "Sorry, I encountered an internal error processing your request."}), 500
 
 if __name__ == "__main__":
     # In production, debug should be False. 

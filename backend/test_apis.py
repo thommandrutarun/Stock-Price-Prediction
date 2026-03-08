@@ -43,7 +43,11 @@ def run_tests():
         "/stocks/AAPL/quote",
         "/stocks/AAPL/history?period=1mo",
         "/stocks/AAPL/news",
-        "/user/morning-brief"
+        "/user/morning-brief",
+        "/stocks/AAPL/indicators", # Phase 5
+        "/stocks/AAPL/fundamentals", # Phase 5
+        "/stocks/AAPL/predict?days=5", # AI Prediction
+        "/alerts" # Phase 5
     ]
 
     for ep in endpoints:
@@ -57,6 +61,30 @@ def run_tests():
                 print(f"  -> Error: {r.text[:100]}")
         except Exception as e:
             print(f"  -> Exception: {e}")
+
+    # 4. Phase 5 POST tests
+    print("\n--- PHASE 5 POST TESTS ---")
+    
+    # Test AI Chat
+    print("Testing AI Chat...")
+    res = requests.post(f"{BASE_URL}/ai/chat", headers=headers, json={"query": "What is the trend for AAPL?"})
+    print(f"  -> Status: {res.status_code}")
+    if res.status_code == 200:
+        print(f"  -> Response: {res.json().get('response')[:100]}...")
+
+    # Test Create Alert
+    print("Testing Create Alert...")
+    alert_payload = {"symbol": "AAPL", "condition": "ABOVE", "target_price": 200.0}
+    res = requests.post(f"{BASE_URL}/alerts", headers=headers, json=alert_payload)
+    print(f"  -> Status: {res.status_code}")
+    if res.status_code == 201:
+        alert_id = res.json().get("alert_id")
+        print(f"  -> Alert created with ID: {alert_id}")
+        
+        # Test Delete Alert
+        print(f"Testing Delete Alert {alert_id}...")
+        res = requests.delete(f"{BASE_URL}/alerts/{alert_id}", headers=headers)
+        print(f"  -> Status: {res.status_code}")
 
     # 4. Error Handling: No market data (Invalid Symbol)
     invalid_symbol = "INVALID_XYZ_123"
