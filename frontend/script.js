@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:5000/api";
+const API_BASE = "http://localhost:5500/api";
 let chart = null;
 let currentChartType = 'candlestick';
 let chartSeries = []; // Store data for toggling

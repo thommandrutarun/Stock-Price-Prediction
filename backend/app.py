@@ -2203,7 +2203,7 @@ def ai_chat():
         payload = {
             "contents": [{
                 "parts": [{
-                    "text": f"You are a helpful stock market assistant for the 'Stock Price Prediction System'. Answer concisely and professionally. User query: {query}"
+                    "text": f"You are a helpful stock market assistant for the 'Stock Price Prediction System'. Provide simple, easy-to-understand insights. Avoid heavy technical jargon. If analyzing a stock, use clear sections like 'Status', 'Key Levels', and 'Outlook'. Keep it concise. User query: {query}"
                 }]
             }]
         }
@@ -2230,4 +2230,4 @@ def ai_chat():
 if __name__ == "__main__":
     # In production, debug should be False. 
     # use_reloader=False prevents TensorFlow threading issues.
-    app.run(host="0.0.0.0", port=5000, debug=False, use_reloader=False)
+    app.run(host="0.0.0.0", port=5500, debug=False, use_reloader=False)

@@ -211,6 +211,16 @@ video {
   gap: 3.5rem;
 }
 
+.ds-navbar-toggle {
+  display: none;
+  background: none;
+  border: none;
+  color: #fff;
+  font-size: 1.5rem;
+  cursor: pointer;
+  padding: 0.5rem;
+}
+
 /* Mobile Menu (Hidden by default) */
 .ds-navbar-mobile {
   display: none;
@@ -230,6 +240,21 @@ video {
 
 .ds-navbar-mobile.show {
   display: flex;
+  z-index: 1001;
+}
+
+/* Ensure mobile menu doesn't show on desktop even if .show is present */
+@media (min-width: 769px) {
+  .ds-navbar-mobile {
+    display: none !important;
+  }
+}
+
+.ds-navbar-mobile .ds-btn {
+  width: 100%;
+  text-align: center;
+  padding: 0.8rem;
+  font-size: 1rem;
 }
 
 @keyframes slideDown {
