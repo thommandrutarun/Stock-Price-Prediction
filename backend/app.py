@@ -1869,7 +1869,11 @@ def get_valuation(symbol):
         growth_rate = info.get("revenueGrowth", 0.05)
         
         if not current_price or not eps:
-            return jsonify({"message": "Insufficient fundamental data for DCF valuation."}), 400
+            return jsonify({
+                "symbol": symbol,
+                "message": "Insufficient fundamental data for intrinsic valuation.",
+                "data_available": False
+            }), 200
             
         g = growth_rate * 100 if growth_rate else 5.0
         g = max(2.0, g) # minimum 2% assumption
@@ -2230,4 +2234,4 @@ def ai_chat():
 if __name__ == "__main__":
     # In production, debug should be False. 
     # use_reloader=False prevents TensorFlow threading issues.
-    app.run(host="0.0.0.0", port=5500, debug=False, use_reloader=False)
+    app.run(host="0.0.0.0", port=5501, debug=False, use_reloader=False)

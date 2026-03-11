@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:5500/api";
+const API_BASE = "http://localhost:5501/api";
 let chart = null;
 let currentChartType = 'candlestick';
 let chartSeries = []; // Store data for toggling
@@ -3379,6 +3379,12 @@ async function fetchValuation(symbol) {
       return;
     }
     const data = await res.json();
+
+    if (data.data_available === false) {
+      content.innerHTML = `<span style="color:#b2bec3; font-style:italic;">${data.message || 'Fundamental data unavailable for this ticker.'}</span>`;
+      return;
+    }
+
     const currPrice = data.current_price;
     const intValue = data.intrinsic_value;
     const color = data.sentiment === "Undervalued" ? "#00b894" : "#d63031";
