@@ -147,16 +147,25 @@ def register():
 
     pw_hash = bcrypt.generate_password_hash(password).decode("utf-8")
 
-    # Always create normal user (role = 'user')
-    cur.execute(
-        """
-        INSERT INTO users (name, email, password, phone, dob, profession, role, wallet_balance)
-        VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
-        """,
-        (name, email, pw_hash, phone, dob, profession, "user", 100000.0),
-    )
+    try:
+        # Avoid empty string for date
+        sql_dob = dob if dob and dob.strip() else None
 
-    conn.commit()
+        cur.execute(
+            """
+            INSERT INTO users (name, email, password, phone, dob, profession, role, wallet_balance)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+            """,
+            (name, email, pw_hash, phone, sql_dob, profession, "user", 100000.0),
+        )
+        conn.commit()
+    except Exception as e:
+        conn.rollback()
+        cur.close()
+        conn.close()
+        print(f"DEBUG: Registration Error: {e}")
+        return jsonify({"message": f"Database error: {str(e)}"}), 500
+
     cur.close()
     conn.close()
 
@@ -203,6 +212,138 @@ def login():
         ),
         200,
     )
+
+# -------- PASSWORD RECOVERY --------
+import secrets
+
+def send_reset_email(to_email, token, reset_url=None):
+    import smtplib
+    from email.mime.text import MIMEText
+    
+    mail_server = os.getenv("MAIL_SERVER", "smtp.gmail.com")
+    mail_port = int(os.getenv("MAIL_PORT", "587"))
+    mail_user = os.getenv("MAIL_USERNAME")
+    mail_pass = os.getenv("MAIL_PASSWORD")
+
+    if not mail_user or not mail_pass:
+        print("SMTP credentials missing in .env. Email cannot be sent.")
+        return False
+
+    if not reset_url:
+        reset_url = f"http://127.0.0.1:5500/reset_password.html?token={token}"
+        
+    msg_body = f"Hello,\n\nYou requested to reset your password. Use the link below to set a new one:\n\n{reset_url}\n\nThis link is valid for 1 hour."
+    
+    msg = MIMEText(msg_body)
+    msg['Subject'] = 'Stock Price Prediction System - Password Reset'
+    msg['From'] = mail_user
+    msg['To'] = to_email
+
+    try:
+        with smtplib.SMTP(mail_server, mail_port) as server:
+            server.starttls()
+            server.login(mail_user, mail_pass)
+            server.sendmail(mail_user, [to_email], msg.as_string())
+        return True, "Sent"
+    except Exception as e:
+        print(f"SMTP Error sending mail to {to_email}: {e}")
+        return False, str(e)
+
+
+@app.route("/api/auth/forgot-password", methods=["POST"])
+def forgot_password():
+    data = request.get_json() or {}
+    email = data.get("email")
+
+    if not email:
+        return jsonify({"message": "Email is required"}), 400
+
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    cur.execute("SELECT id FROM users WHERE email = %s", (email,))
+    user = cur.fetchone()
+
+    if not user:
+        # Avoid user enum: return success even if email not found for safety
+        cur.close()
+        conn.close()
+        return jsonify({"message": "If that email is registered, a reset link has been sent."}), 200
+
+    # Generate Token
+    token = secrets.token_hex(20)
+    # Expire in 1 hour
+    expiry = dt.datetime.now() + dt.timedelta(hours=1)
+
+    cur.execute(
+        "UPDATE users SET reset_token = %s, reset_token_expiry = %s WHERE id = %s",
+        (token, expiry, user["id"])
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+
+    # Dynamically build the reset link based on where the request came from
+    referer = request.headers.get("Referer", "")
+    if referer and "forgot_password.html" in referer:
+        # If referer is http://127.0.0.1:5500/frontend/forgot_password.html
+        # or http://127.0.0.1:5500/forgot_password.html
+        base_url = referer.split("?")[0].replace("forgot_password.html", "reset_password.html")
+        reset_url = f"{base_url}?token={token}"
+    else:
+        # Fallback to the default URL mapping from the previous static logic
+        # Just in case referer is blocked
+        origin = request.headers.get("Origin", "http://127.0.0.1:5500")
+        reset_url = f"{origin}/frontend/reset_password.html?token={token}"
+
+    sent, error_msg = send_reset_email(email, token, reset_url)
+    if sent:
+         return jsonify({"message": "Reset link sent to your email."}), 200
+    else:
+         return jsonify({"message": f"Email sending failed: {error_msg}"}), 500
+
+
+@app.route("/api/auth/reset-password", methods=["POST"])
+def reset_password():
+    data = request.get_json() or {}
+    token = data.get("token")
+    new_password = data.get("password")
+
+    if not token or not new_password:
+         return jsonify({"message": "Token and password are required"}), 400
+
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    cur.execute(
+        "SELECT id, reset_token_expiry FROM users WHERE reset_token = %s",
+        (token,)
+    )
+    user = cur.fetchone()
+
+    if not user:
+        cur.close()
+        conn.close()
+        return jsonify({"message": "Invalid or expired reset token"}), 400
+
+    expiry = user["reset_token_expiry"]
+    if isinstance(expiry, str):
+         expiry = dt.datetime.strptime(expiry, "%Y-%m-%d %H:%M:%S")
+
+    if expiry < dt.datetime.now():
+        cur.close()
+        conn.close()
+        return jsonify({"message": "Reset token has expired"}), 400
+
+    # Hash and Update
+    pw_hash = bcrypt.generate_password_hash(new_password).decode("utf-8")
+    cur.execute(
+        "UPDATE users SET password = %s, reset_token = NULL, reset_token_expiry = NULL WHERE id = %s",
+        (pw_hash, user["id"])
+    )
+    conn.commit()
+    cur.close()
+    conn.close()
+
+    return jsonify({"message": "Password updated successfully."}), 200
 
 
 # -------- ADMIN ENDPOINTS --------
@@ -2092,6 +2233,49 @@ def delete_alert(alert_id):
         return jsonify({"message": "Alert deleted"}), 200
     except Exception as e:
         return jsonify({"message": "Error deleting alert"}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+@app.route("/api/notifications", methods=["GET"])
+@jwt_required()
+def get_notifications():
+    user_id = int(get_jwt_identity())
+    conn = get_db()
+    cur = conn.cursor(dictionary=True)
+    try:
+        cur.execute("SELECT * FROM notifications WHERE user_id = %s ORDER BY created_at DESC", (user_id,))
+        notifications = cur.fetchall()
+        
+        for n in notifications:
+            if isinstance(n.get("created_at"), (dt.date, dt.datetime)):
+                n["created_at"] = n["created_at"].strftime("%Y-%m-%d %H:%M:%S")
+                
+        return jsonify({"notifications": notifications}), 200
+    except Exception as e:
+        return jsonify({"message": "Error fetching notifications"}), 500
+    finally:
+        cur.close()
+        conn.close()
+
+@app.route("/api/notifications/read", methods=["POST"])
+@jwt_required()
+def mark_notifications_read():
+    user_id = int(get_jwt_identity())
+    data = request.get_json() or {}
+    notification_id = data.get("id")
+    
+    conn = get_db()
+    cur = conn.cursor()
+    try:
+        if notification_id:
+            cur.execute("UPDATE notifications SET is_read = TRUE WHERE id = %s AND user_id = %s", (notification_id, user_id))
+        else:
+            cur.execute("UPDATE notifications SET is_read = TRUE WHERE user_id = %s AND is_read = FALSE", (user_id,))
+        conn.commit()
+        return jsonify({"message": "Marked as read"}), 200
+    except Exception as e:
+        return jsonify({"message": "Error marking notifications"}), 500
     finally:
         cur.close()
         conn.close()

@@ -69,11 +69,17 @@ def check_alerts():
             if triggered:
                 print(f"🔔 ALERT TRIGGERED! ID: {alert['id']}, User: {alert['user_id']}, {symbol} is {condition} {target} (Current: {current_price:.2f})")
                 
-                # In a real app, send email/push notification here
-                # For now, we'll delete the alert or mark it as triggered
+                # Insert into notifications table instead of email/push
+                msg = f"Alert: {symbol} has gone {condition} your target price of {target}! Current price: {current_price:.2f}"
+                cursor.execute(
+                    "INSERT INTO notifications (user_id, message) VALUES (%s, %s)",
+                    (alert['user_id'], msg)
+                )
+                
+                # Delete the alert from the active list
                 cursor.execute("DELETE FROM price_alerts WHERE id = %s", (alert['id'],))
                 conn.commit()
-                print(f"Alert {alert['id']} processed and removed.")
+                print(f"Alert {alert['id']} processed, notification sent, and removed.")
 
     except Exception as e:
         print(f"Error in alert worker: {e}")

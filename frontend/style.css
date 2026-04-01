@@ -126,6 +126,19 @@ input::placeholder {
   color: rgba(148, 163, 184, 0.5);
 }
 
+/* Fix browser default password reveal eye icon color to be white */
+input[type="password"]::-ms-reveal,
+input[type="password"]::-ms-clear {
+  filter: invert(100%) brightness(150%);
+  opacity: 0.8;
+  cursor: pointer;
+}
+
+input[type="password"]::-webkit-credentials-auto-fill-button {
+  filter: invert(100%) brightness(150%);
+  opacity: 0.8;
+}
+
 html,
 body {
   margin: 0;
@@ -585,7 +598,7 @@ video {
 
 /* Hero Section */
 .ds-main {
-  padding-top: 60px;
+  padding-top: 115px; /* Added to clear fixed Navbar and Ticker height */
   min-height: 100vh;
   display: flex;
   flex-direction: column;
@@ -4236,4 +4249,26 @@ select option {
 
 .ai-chat-minimized .ai-chat-toggle-btn {
   transform: rotate(180deg);
+}
+
+/* --- Phase 5: Fundamentals Grid Fix --- */
+.fundamental-item {
+  display: flex !important;
+  justify-content: space-between !important;
+  align-items: center;
+  padding: 6px 4px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.04);
+}
+
+.fundamental-label {
+  color: #94a3b8;
+  font-weight: 500;
+  font-size: 0.82rem;
+}
+
+.fundamental-value {
+  color: #f8fafc;
+  font-weight: 600;
+  font-size: 0.85rem;
+  font-family: var(--font-mono);
 }

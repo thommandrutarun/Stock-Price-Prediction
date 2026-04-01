@@ -1,4 +1,4 @@
-const API_BASE = "http://localhost:5501/api";
+const API_BASE = "http://127.0.0.1:5501/api";
 let chart = null;
 let currentChartType = 'candlestick';
 let chartSeries = []; // Store data for toggling
@@ -25,7 +25,7 @@ async function apiFetch(endpoint, options = {}) {
     headers
   });
 
-  if (response.status === 401) {
+  if (response.status === 401 && !endpoint.includes("/auth/login")) {
     console.warn("Unauthorized! Redirecting to login...");
     logout();
     return null;
@@ -47,30 +47,22 @@ function getCurrencySymbol(symbol) {
 }
 
 /* ---------- SOUND MANAGER ---------- */
+// Only notification alert sound is enabled; all other UI sounds are disabled.
 class SoundManager {
   constructor() {
-    this.enabled = true;
     this.sounds = {
-      clink: new Audio('https://assets.mixkit.co/active_storage/sfx/2568/2568-preview.mp3'), // Success/Trade
-      chime: new Audio('https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3'), // Notification
-      click: new Audio('https://assets.mixkit.co/active_storage/sfx/2571/2571-preview.mp3'), // Interactive
-      hover: new Audio('https://assets.mixkit.co/active_storage/sfx/2569/2569-preview.mp3') // Subtle hover
+      chime: new Audio('https://assets.mixkit.co/active_storage/sfx/2012/2012-preview.mp3') // Notification alert only
     };
-
-    // Set volumes
-    Object.values(this.sounds).forEach(s => s.volume = 0.2);
+    this.sounds.chime.volume = 0.4;
   }
 
   play(soundName) {
-    if (this.enabled && this.sounds[soundName]) {
-      this.sounds[soundName].currentTime = 0;
-      this.sounds[soundName].play().catch(e => console.log("Sound play blocked by browser policy"));
+    // Only 'chime' (notification alert) is allowed
+    if (soundName === 'chime' && this.sounds.chime) {
+      this.sounds.chime.currentTime = 0;
+      this.sounds.chime.play().catch(e => console.log("Sound play blocked by browser policy"));
     }
-  }
-
-  toggle() {
-    this.enabled = !this.enabled;
-    return this.enabled;
+    // All other sounds (click, hover, clink, etc.) are silently ignored
   }
 }
 
@@ -220,7 +212,7 @@ class OnboardingManager {
   start() {
     this.currentStep = 0;
     this.showStep();
-    sounds.play('chime');
+    // No sound on onboarding start
   }
 
   showStep() {
@@ -255,7 +247,7 @@ class OnboardingManager {
     this.currentStep++;
     if (this.currentStep < this.steps.length) {
       this.showStep();
-      sounds.play('click');
+      // No sound on onboarding next step
     }
   }
 
@@ -325,7 +317,7 @@ function initTooltips() {
       const leftPos = rect.left + (rect.width / 2) - (tip.offsetWidth / 2);
       tip.style.left = `${Math.max(10, Math.min(window.innerWidth - tip.offsetWidth - 10, leftPos))}px`;
 
-      sounds.play('hover');
+      // No hover sound
     });
 
     el.addEventListener("mouseleave", () => {
@@ -1666,16 +1658,29 @@ document.addEventListener("DOMContentLoaded", () => {
   initTooltips();
 
   // Wiring Buttons with Sounds
-  const loginBtn = document.getElementById("login-btn");
-  if (loginBtn) loginBtn.addEventListener("click", () => { sounds.play('click'); login(); });
-
   const registerBtn = document.getElementById("register-btn");
-  if (registerBtn) registerBtn.addEventListener("click", () => { sounds.play('click'); registerUser(); });
+  if (registerBtn) {
+    registerBtn.addEventListener("click", () => { registerUser(); });
+    // Also allow enter key on password field
+    const regPass = document.getElementById("reg-password");
+    if (regPass) {
+      regPass.addEventListener("keypress", (e) => { if (e.key === "Enter") registerBtn.click(); });
+    }
+  }
 
-  // Add hover sounds to nav links
+  const loginBtn = document.getElementById("login-btn");
+  if (loginBtn) {
+    loginBtn.addEventListener("click", () => { login(); });
+    // Also allow enter key on password field
+    const loginPass = document.getElementById("password");
+    if (loginPass) {
+      loginPass.addEventListener("keypress", (e) => { if (e.key === "Enter") loginBtn.click(); });
+    }
+  }
+
+  // Nav link clicks - no sounds
   document.querySelectorAll(".ds-nav-link, .ds-btn").forEach(el => {
-    el.addEventListener("mouseenter", () => sounds.play('hover'));
-    el.addEventListener("click", () => sounds.play('click'));
+    // Sounds removed - only notification alerts play sounds
   });
 
   const historyBtn = document.getElementById("history-btn");
@@ -1813,7 +1818,7 @@ async function executePageTrade() {
     if (res.ok) {
       msg.textContent = `Success! ${pageTradeMode.toUpperCase()} executed.`;
       msg.style.color = "#10b981";
-      sounds.play('clink');
+      // No sound on trade execution
 
       if (data.new_balance !== undefined) {
         const formatted = `$${data.new_balance.toFixed(2)}`;
@@ -3856,3 +3861,99 @@ async function deleteAlert(id) {
 window.openAlertModal = openAlertModal;
 window.saveAlert = saveAlert;
 window.deleteAlert = deleteAlert;
+
+/* ---------- IN-APP NOTIFICATIONS ---------- */
+async function loadNotifications() {
+  const token = localStorage.getItem("token");
+  if (!token) return;
+  try {
+    const res = await apiFetch("/notifications");
+    if (!res || !res.ok) return;
+    const data = await res.json();
+    const notifs = data.notifications || [];
+
+    const unread = notifs.filter(n => !n.is_read);
+    const badge = document.getElementById("notif-badge");
+    if (badge) {
+      if (unread.length > 0) {
+        badge.textContent = unread.length;
+        badge.style.display = 'block';
+      } else {
+        badge.style.display = 'none';
+      }
+    }
+
+    const list = document.getElementById("notif-list");
+    if (list) {
+      if (notifs.length === 0) {
+        list.innerHTML = '<li style="color:#94a3b8; text-align:center; padding:10px;">No notifications.</li>';
+      } else {
+        list.innerHTML = notifs.map(n => `
+          <li style="padding: 10px; background: ${n.is_read ? 'transparent' : 'rgba(20, 184, 166, 0.1)'}; border: 1px solid ${n.is_read ? 'rgba(255,255,255,0.05)' : 'rgba(20, 184, 166, 0.3)'}; border-radius: 6px; cursor: pointer; transition: all 0.2s; margin-bottom: 5px;" onclick="markSingleNotifRead(${n.id}, event)">
+            <div style="font-size: 0.8rem; color: #cbd5e1; margin-bottom: 4px;">${n.message}</div>
+            <div style="font-size: 0.65rem; color: #64748b;">${n.created_at}</div>
+          </li>
+        `).join('');
+      }
+    }
+
+    // Check if we need to show a toast for a brand new notification
+    const lastCount = parseInt(sessionStorage.getItem("unread_notif_count") || "0");
+    if (unread.length > lastCount) {
+      // Trigger a chime and popup for the newest alert
+      sounds.play('chime');
+      showPopup(unread[0].message);
+    }
+    sessionStorage.setItem("unread_notif_count", unread.length.toString());
+
+  } catch (e) { console.error("Error loading notifications:", e); }
+}
+
+function toggleNotifications(e) {
+  if (e) e.stopPropagation();
+  const dropdown = document.getElementById("notif-dropdown");
+  if (dropdown) {
+    if (dropdown.style.display === "none") {
+      dropdown.style.display = "block";
+      loadNotifications();
+    } else {
+      dropdown.style.display = "none";
+    }
+  }
+}
+
+async function markAllNotifsRead(e) {
+  if (e) e.stopPropagation();
+  try {
+    const res = await apiFetch("/notifications/read", { method: "POST", body: JSON.stringify({}) });
+    if (res && res.ok) loadNotifications();
+  } catch (e) { console.error(e); }
+}
+
+async function markSingleNotifRead(id, e) {
+  if (e) e.stopPropagation();
+  try {
+    const res = await apiFetch("/notifications/read", { method: "POST", body: JSON.stringify({ id }) });
+    if (res && res.ok) loadNotifications();
+  } catch (e) { console.error(e); }
+}
+
+// Close dropdown on outside click
+document.addEventListener("click", () => {
+  const dropdown = document.getElementById("notif-dropdown");
+  if (dropdown && dropdown.style.display === "block") {
+    dropdown.style.display = "none";
+  }
+});
+
+// Start polling for notifications periodically
+document.addEventListener("DOMContentLoaded", () => {
+  if (window.location.pathname.includes("dashboard.html")) {
+    loadNotifications();
+    setInterval(loadNotifications, 10000); // Check every 10 seconds (faster for demo/testing)
+  }
+});
+
+window.toggleNotifications = toggleNotifications;
+window.markAllNotifsRead = markAllNotifsRead;
+window.markSingleNotifRead = markSingleNotifRead;

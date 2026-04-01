@@ -5,7 +5,33 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Stock Price Prediction System – Home</title>
-  <link rel="stylesheet" href="style.css?v=5.5" />
+  <link rel="stylesheet" href="style.css?v=5.6" />
+  <style>
+    /* Home page layout - fix empty right space */
+    .home-layout-grid {
+      display: block; /* No grid split - content takes full width */
+      width: 100%;
+    }
+    .home-sidebar {
+      display: none; /* Hidden by default; shown only via JS when morning brief loads */
+    }
+    .home-sidebar.has-content {
+      display: block;
+      width: 100%;
+      max-width: 420px;
+      margin: 0 auto;
+    }
+    /* When morning brief IS visible (logged-in user), use side-by-side layout */
+    .home-layout-grid.sidebar-active {
+      display: grid;
+      grid-template-columns: 1fr 380px;
+      gap: 24px;
+      align-items: start;
+    }
+    body.home-body {
+      overflow-x: hidden;
+    }
+  </style>
   <!-- Favicon link -->
   <link rel="icon" type="image/png" href="assets/favicon.png" />
 </head>
@@ -126,8 +152,8 @@
         </section>
       </div>
 
-      <!-- RIGHT SIDEBAR -->
-      <aside class="home-sidebar">
+      <!-- RIGHT SIDEBAR (only shown when morning brief loads for logged-in users) -->
+      <aside class="home-sidebar" id="home-sidebar">
         <!-- MORNING BRIEF SECTION -->
         <section id="morning-brief" class="dashboard-panel morning-brief-panel"
           style="display:none; border-left: 4px solid var(--primary);">
@@ -141,6 +167,27 @@
           </div>
         </section>
       </aside>
+      <script>
+        // Show sidebar and activate grid layout only when morning brief is visible
+        (function() {
+          const observer = new MutationObserver(function() {
+            const brief = document.getElementById('morning-brief');
+            const sidebar = document.getElementById('home-sidebar');
+            const grid = document.querySelector('.home-layout-grid');
+            if (brief && brief.style.display !== 'none') {
+              if (sidebar) sidebar.classList.add('has-content');
+              if (grid) grid.classList.add('sidebar-active');
+            } else {
+              if (sidebar) sidebar.classList.remove('has-content');
+              if (grid) grid.classList.remove('sidebar-active');
+            }
+          });
+          document.addEventListener('DOMContentLoaded', function() {
+            const brief = document.getElementById('morning-brief');
+            if (brief) observer.observe(brief, { attributes: true, attributeFilter: ['style'] });
+          });
+        })();
+      </script>
     </div>
 
     <section class="ds-cta">
@@ -214,7 +261,7 @@
     </div>
   </footer>
 
-  <script src="script.js?v=5.1" defer></script>
+  <script src="script.js?v=5.7" defer></script>
 </body>
 
 </html>
